@@ -15,56 +15,30 @@ func drawIcon(size: CGFloat) -> NSBitmapImageRep {
 
     func s(_ v: CGFloat) -> CGFloat { v * scale }
 
-    // Squircle background with a vertical gradient.
+    // Flat squircle background — one solid colour, no gradient.
     let inset = s(56)
     let rect = CGRect(x: inset, y: inset, width: size - inset * 2, height: size - inset * 2)
     let bg = NSBezierPath(roundedRect: rect, xRadius: s(210), yRadius: s(210))
-    bg.addClip()
-    let gradient = NSGradient(colors: [
-        NSColor(calibratedRed: 0.32, green: 0.45, blue: 0.95, alpha: 1),
-        NSColor(calibratedRed: 0.42, green: 0.28, blue: 0.85, alpha: 1)
-    ])!
-    gradient.draw(in: rect, angle: -90)
+    NSColor(calibratedRed: 0.82, green: 0.30, blue: 0.16, alpha: 1).setFill()
+    bg.fill()
 
-    // Calendar page.
-    let pageW = s(560), pageH = s(500)
-    let page = CGRect(x: (size - pageW) / 2, y: (size - pageH) / 2 - s(20), width: pageW, height: pageH)
-    NSColor.white.setFill()
-    NSBezierPath(roundedRect: page, xRadius: s(56), yRadius: s(56)).fill()
-
-    // Header band.
-    NSColor(calibratedWhite: 0.86, alpha: 1).setFill()
-    let band = CGRect(x: page.minX, y: page.maxY - s(120), width: page.width, height: s(120))
-    let bandPath = NSBezierPath(roundedRect: band, xRadius: s(56), yRadius: s(56))
-    bandPath.appendRect(CGRect(x: band.minX, y: band.minY, width: band.width, height: s(56)))
-    bandPath.fill()
-
-    // Binder rings.
-    NSColor(calibratedRed: 0.30, green: 0.34, blue: 0.45, alpha: 1).setFill()
-    for offset in [-s(150), s(150)] {
-        let ring = CGRect(x: page.midX + offset - s(26), y: page.maxY - s(30),
-                          width: s(52), height: s(96))
-        NSBezierPath(roundedRect: ring, xRadius: s(26), yRadius: s(26)).fill()
-    }
-
-    // Clock face sitting on the page.
-    let clockR = s(160)
-    let clockC = CGPoint(x: page.midX, y: page.midY - s(50))
+    // A clock face, reading eight o'clock — the moment the door locks.
+    let clockR = s(260)
+    let clockC = CGPoint(x: size / 2, y: size / 2)
     let clockRect = CGRect(x: clockC.x - clockR, y: clockC.y - clockR, width: clockR * 2, height: clockR * 2)
-    NSColor(calibratedRed: 0.32, green: 0.45, blue: 0.95, alpha: 1).setFill()
-    NSBezierPath(ovalIn: clockRect).fill()
-    NSColor.white.setFill()
-    NSBezierPath(ovalIn: clockRect.insetBy(dx: s(34), dy: s(34))).fill()
+    NSColor.white.setStroke()
+    let ring = NSBezierPath(ovalIn: clockRect.insetBy(dx: s(22), dy: s(22)))
+    ring.lineWidth = s(44)
+    ring.stroke()
 
-    // Hands, pointing at eight o'clock.
-    NSColor(calibratedRed: 0.24, green: 0.28, blue: 0.40, alpha: 1).setStroke()
     let hands = NSBezierPath()
     hands.lineCapStyle = .round
-    hands.lineWidth = s(26)
+    hands.lineWidth = s(44)
     hands.move(to: clockC)
-    hands.line(to: CGPoint(x: clockC.x, y: clockC.y + s(86)))
+    hands.line(to: CGPoint(x: clockC.x, y: clockC.y + s(150)))
     hands.move(to: clockC)
-    hands.line(to: CGPoint(x: clockC.x - s(64), y: clockC.y - s(38)))
+    hands.line(to: CGPoint(x: clockC.x - s(112), y: clockC.y - s(66)))
+    NSColor.white.setStroke()
     hands.stroke()
 
     NSGraphicsContext.restoreGraphicsState()
