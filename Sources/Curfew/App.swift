@@ -56,6 +56,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         Paths.ensureDirectories()
         try? WrapperScript.install()
+
+        // Fully async and best-effort: nothing here may delay the window opening,
+        // and this fires exactly once, right after launch — not from a SwiftUI
+        // view's onAppear, which can in principle run again later.
+        UpdateChecker.checkForUpdate { release in
+            UpdateChecker.presentBanner(for: release) {
+                UpdateChecker.downloadAndInstall(release) { error in
+                    let alert = NSAlert()
+                    alert.messageText = "Could not install the update"
+                    alert.informativeText = error.localizedDescription
+                    alert.runModal()
+                }
+            }
+        }
     }
 
     /// Closing the window quits. The schedules live in launchd, so there is no
