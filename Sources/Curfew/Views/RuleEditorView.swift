@@ -316,8 +316,9 @@ struct RuleEditorView: View {
         for action in RuleAction.allCases {
             let wanted = action == .open ? draft.opensEnabled : draft.closesEnabled
             guard wanted else { continue }
-            let label = LaunchdManager.label(for: draft, action: action)
-            let result = LaunchdManager.kickstart(label: label)
+            let result = LaunchdManager.runNow(rule: draft,
+                                               action: action,
+                                               skipCalendars: ruleStore.skipCalendarsForRule(draft))
             messages.append(result.succeeded
                 ? "Triggered the \(action.rawValue) action."
                 : "Could not trigger the \(action.rawValue) action: \(result.output)")

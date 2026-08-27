@@ -109,8 +109,8 @@ struct Rule: Identifiable, Codable, Hashable {
 
     var weekdays: Set<Weekday> = Weekday.workWeek
 
-    /// If the Mac was asleep or off at the scheduled minute, launchd fires the job
-    /// late — on wake. When true the action is skipped if it has drifted more than
+    /// If the Mac was asleep or off at the scheduled minute, wake recovery runs it
+    /// late. When true the action is skipped if it has drifted more than
     /// `latenessWindowMinutes` past its slot.
     var skipIfLate: Bool = true
     var latenessWindowMinutes: Int = 120

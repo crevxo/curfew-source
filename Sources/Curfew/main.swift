@@ -1,5 +1,10 @@
 import Foundation
 
+if CommandLine.arguments.contains("--catch-up") {
+    CatchUpRunner.run()
+    exit(0)
+}
+
 // Curfew is normally a window you open to edit schedules, but its scheduled jobs
 // also invoke this same binary with `--quit-app <bundle id>` to close an app.
 //

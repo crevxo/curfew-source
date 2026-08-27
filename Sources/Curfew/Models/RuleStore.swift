@@ -132,6 +132,9 @@ final class RuleStore: ObservableObject {
         for rule in rules {
             problems.append(contentsOf: LaunchdManager.sync(rule: rule, skipCalendars: skipCalendarsForRule(rule)))
         }
+        if let problem = LaunchdManager.syncCatchUpAgent(rules: rules) {
+            problems.append("Could not start wake recovery: \(problem)")
+        }
         lastError = problems.isEmpty ? nil : problems.joined(separator: "\n")
     }
 }

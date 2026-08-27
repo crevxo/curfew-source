@@ -40,8 +40,9 @@ macOS has actually accepted every schedule, and a log of what really happened.
 
 ## Two things worth knowing
 
-**Missed times.** If the Mac is asleep or off at a scheduled moment, macOS runs
-the job the instant it wakes up. Left alone, an 8:00 AM "open" would fire at 2 PM.
+**Missed times.** If the Mac is asleep or off at a scheduled moment, Curfew's
+short wake check catches the action after macOS wakes. Left alone, an 8:00 AM
+"open" could fire at 2 PM.
 Each rule has a switch (on by default) that drops an action that is more than a
 set amount late.
 

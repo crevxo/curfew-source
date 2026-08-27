@@ -16,6 +16,8 @@ struct ShellResult {
 /// launchd owns the schedule and the app can quit entirely.
 enum LaunchdManager {
 
+    static let catchUpLabel = "\(Paths.labelPrefix).catchup"
+
     // MARK: - Naming
 
     static func label(for rule: Rule, action: RuleAction) -> String {
@@ -40,20 +42,11 @@ enum LaunchdManager {
 
     // MARK: - Plist generation
 
-    static func plistData(for rule: Rule,
-                          action: RuleAction,
-                          skipCalendars: [(name: String, url: URL)]) throws -> Data {
+    static func wrapperArguments(for rule: Rule,
+                                 action: RuleAction,
+                                 skipCalendars: [(name: String, url: URL)],
+                                 manual: Bool = false) -> [String] {
         let time = action == .open ? rule.openTime : rule.closeTime
-
-        var calendarEntries: [[String: Any]] = []
-        for day in Weekday.allCases where rule.weekdays.contains(day) {
-            calendarEntries.append([
-                "Weekday": day.launchdValue,
-                "Hour": time.hour,
-                "Minute": time.minute
-            ])
-        }
-
         var arguments: [String] = [
             Paths.wrapperScript.path,
             "--action", action.rawValue,
@@ -62,8 +55,10 @@ enum LaunchdManager {
             "--name", rule.appName,
             "--scheduled", time.clockString,
             "--window", String(rule.skipIfLate ? rule.latenessWindowMinutes : 0),
-            "--rule", rule.displayName
+            "--rule", rule.displayName,
+            "--key", label(for: rule, action: action)
         ]
+        if manual { arguments.append("--manual") }
         if action == .close {
             arguments.append(contentsOf: ["--mode", rule.closeMode.rawValue])
             if rule.removeFromDockOnClose { arguments.append(contentsOf: ["--dock", "remove"]) }
@@ -75,10 +70,23 @@ enum LaunchdManager {
             arguments.append(contentsOf: ["--skip", calendar.name, calendar.url.path])
         }
 
+        return arguments
+    }
+
+    static func plistData(for rule: Rule,
+                          action: RuleAction,
+                          skipCalendars: [(name: String, url: URL)]) throws -> Data {
+        let time = action == .open ? rule.openTime : rule.closeTime
+        let calendarEntries = Weekday.allCases.compactMap { day -> [String: Any]? in
+            guard rule.weekdays.contains(day) else { return nil }
+            return ["Weekday": day.launchdValue, "Hour": time.hour, "Minute": time.minute]
+        }
         let dict: [String: Any] = [
             "Label": label(for: rule, action: action),
             "Program": "/bin/bash",
-            "ProgramArguments": ["/bin/bash"] + arguments,
+            "ProgramArguments": ["/bin/bash"] + wrapperArguments(for: rule,
+                                                                    action: action,
+                                                                    skipCalendars: skipCalendars),
             "StartCalendarInterval": calendarEntries,
             "RunAtLoad": false,
             "ProcessType": "Interactive",
@@ -88,6 +96,68 @@ enum LaunchdManager {
         return try PropertyListSerialization.data(fromPropertyList: dict,
                                                   format: .xml,
                                                   options: 0)
+    }
+
+    /// One short-lived safety check for every schedule. StartInterval jobs run
+    /// after wake, so this catches calendar jobs that macOS missed during sleep.
+    static func syncCatchUpAgent(rules: [Rule]) -> String? {
+        Paths.ensureDirectories()
+        seedTodayFromExistingActivity(rules: rules)
+        let url = Paths.launchAgentsDirectory.appendingPathComponent(catchUpLabel + ".plist")
+        _ = bootout(label: catchUpLabel)
+        guard let executable = Bundle.main.executablePath else { return "Could not locate Curfew." }
+        let dict: [String: Any] = [
+            "Label": catchUpLabel,
+            "ProgramArguments": [executable, "--catch-up"],
+            "StartInterval": 300,
+            "RunAtLoad": true,
+            "ProcessType": "Background",
+            "StandardErrorPath": Paths.supportDirectory.appendingPathComponent("launchd.err.log").path
+        ]
+        do {
+            let data = try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
+            try data.write(to: url, options: .atomic)
+            let result = bootstrap(plist: url)
+            return result.succeeded ? nil : result.output
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Updating Curfew late in the day must not replay actions that the old exact
+    /// jobs already completed. This one-time migration turns today's existing log
+    /// entries into the same small markers the new wrapper writes itself.
+    private static func seedTodayFromExistingActivity(rules: [Rule]) {
+        let migration = Paths.runStateDirectory.appendingPathComponent("wake-recovery-v1.done")
+        guard !FileManager.default.fileExists(atPath: migration.path) else { return }
+
+        let now = Date()
+        let calendar = Calendar.current
+        let components = calendar.dateComponents([.weekday, .hour, .minute], from: now)
+        let weekday = components.weekday.flatMap(Weekday.init(rawValue:))
+        let nowMinutes = (components.hour ?? 0) * 60 + (components.minute ?? 0)
+        let day = ISO8601DateFormatter.string(from: now,
+                                              timeZone: .current,
+                                              formatOptions: [.withFullDate])
+        let activity = (try? String(contentsOf: Paths.activityLog, encoding: .utf8)) ?? ""
+
+        for rule in rules where rule.enabled && weekday.map(rule.weekdays.contains) == true {
+            for action in RuleAction.allCases {
+                let enabled = action == .open ? rule.opensEnabled : rule.closesEnabled
+                let time = action == .open ? rule.openTime : rule.closeTime
+                let due = time.hour * 60 + time.minute <= nowMinutes
+                let prefix = "\(day)"
+                let signature = "\t\(rule.displayName)\t\(action.rawValue)\t"
+                guard enabled, due,
+                      activity.split(separator: "\n").contains(where: {
+                          $0.hasPrefix(prefix) && $0.contains(signature)
+                      }) else { continue }
+                let marker = Paths.runStateDirectory
+                    .appendingPathComponent("\(day)-\(label(for: rule, action: action)).done")
+                FileManager.default.createFile(atPath: marker.path, contents: Data())
+            }
+        }
+        FileManager.default.createFile(atPath: migration.path, contents: Data())
     }
 
     // MARK: - Sync
@@ -149,6 +219,7 @@ enum LaunchdManager {
         }
         for url in installedPlists() where !expected.contains(url.lastPathComponent) {
             let label = url.deletingPathExtension().lastPathComponent
+            if label == catchUpLabel { continue }
             _ = bootout(label: label)
             try? FileManager.default.removeItem(at: url)
         }
@@ -177,10 +248,18 @@ enum LaunchdManager {
         return run("/bin/launchctl", ["remove", label])
     }
 
-    /// Runs a job immediately, ignoring its schedule but still honouring the
-    /// skip-day check inside the wrapper. Used by the "Run now" test button.
-    static func kickstart(label: String) -> ShellResult {
-        run("/bin/launchctl", ["kickstart", "-k", "\(domain)/\(label)"])
+    /// Runs a manual test without claiming the real scheduled action for today.
+    static func runNow(rule: Rule,
+                       action: RuleAction,
+                       skipCalendars: [(name: String, url: URL)]) -> ShellResult {
+        var arguments = wrapperArguments(for: rule,
+                                         action: action,
+                                         skipCalendars: skipCalendars,
+                                         manual: true)
+        if let index = arguments.firstIndex(of: "--window"), index + 1 < arguments.count {
+            arguments[index + 1] = "0"
+        }
+        return run("/bin/bash", arguments)
     }
 
     @discardableResult

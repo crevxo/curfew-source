@@ -20,6 +20,7 @@ enum Paths {
 
     static var wrapperScript: URL { supportDirectory.appendingPathComponent("schedule_wrapper.sh") }
     static var activityLog: URL { supportDirectory.appendingPathComponent("activity.log") }
+    static var runStateDirectory: URL { supportDirectory.appendingPathComponent("run-state", isDirectory: true) }
 
     static var launchAgentsDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -38,7 +39,7 @@ enum Paths {
     }
 
     static func ensureDirectories() {
-        for dir in [supportDirectory, skipDirectory, launchAgentsDirectory] {
+        for dir in [supportDirectory, skipDirectory, runStateDirectory, launchAgentsDirectory] {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
     }

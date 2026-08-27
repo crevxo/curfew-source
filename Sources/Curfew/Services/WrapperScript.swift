@@ -30,7 +30,7 @@ SUPPORT_DIR="$HOME/Library/Application Support/Curfew"
 LOG_FILE="$SUPPORT_DIR/activity.log"
 
 ACTION=""; APP_PATH=""; BUNDLE_ID=""; APP_NAME=""
-SCHEDULED=""; WINDOW="0"; MODE="graceful"; RULE=""; DOCK=""
+SCHEDULED=""; WINDOW="0"; MODE="graceful"; RULE=""; DOCK=""; KEY=""; MANUAL=0
 SKIP_NAMES=(); SKIP_FILES=()
 
 while [ $# -gt 0 ]; do
@@ -44,6 +44,8 @@ while [ $# -gt 0 ]; do
     --mode)      MODE="$2";      shift 2 ;;
     --rule)      RULE="$2";      shift 2 ;;
     --dock)      DOCK="$2";      shift 2 ;;
+    --key)       KEY="$2";       shift 2 ;;
+    --manual)    MANUAL=1;       shift ;;
     # Each calendar arrives as its name followed by its file, so the log can say
     # which one caused a skip rather than quoting a filename.
     --skip)      SKIP_NAMES+=("$2"); SKIP_FILES+=("$3"); shift 3 ;;
@@ -59,6 +61,27 @@ log() {
     tail -n 1000 "$LOG_FILE" > "$LOG_FILE.tmp" && mv "$LOG_FILE.tmp" "$LOG_FILE"
   fi
 }
+
+# Exact-time and wake-recovery launches can overlap. Claim each real action once
+# per local day; manual tests deliberately bypass this state.
+if [ "$MANUAL" -eq 0 ] && [ -n "$KEY" ]; then
+  STATE_DIR="$SUPPORT_DIR/run-state"
+  mkdir -p "$STATE_DIR"
+  SAFE_KEY="$(printf '%s' "$KEY" | tr -cd 'A-Za-z0-9._-')"
+  DONE_FILE="$STATE_DIR/$(date '+%Y-%m-%d')-$SAFE_KEY.done"
+  LOCK_DIR="$DONE_FILE.lock"
+  [ -e "$DONE_FILE" ] && exit 0
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    if [ -d "$LOCK_DIR" ] && [ -n "$(find "$LOCK_DIR" -prune -mmin +5 2>/dev/null)" ]; then
+      rmdir "$LOCK_DIR" 2>/dev/null
+      mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+    else
+      exit 0
+    fi
+  fi
+  trap 'touch "$DONE_FILE"; rmdir "$LOCK_DIR" 2>/dev/null' EXIT
+  find "$STATE_DIR" -type f -name '*.done' -mtime +14 -delete 2>/dev/null
+fi
 
 # Process matching. The app's running process shows up with its executable path on
 # the command line, so match on that. The path is escaped first because pgrep -f
@@ -136,7 +159,7 @@ for file in ${SKIP_FILES+"${SKIP_FILES[@]}"}; do
 done
 
 # --------------------------------------------------------------- missed slot?
-# launchd runs a job it missed as soon as the Mac wakes up. Without this guard an
+# Wake recovery runs a job missed while the Mac slept. Without this guard an
 # 8:00 AM "open" would fire at 2 PM if the lid had been shut all morning.
 if [ -n "$SCHEDULED" ] && [ "$WINDOW" -gt 0 ] 2>/dev/null; then
   SCHED_MIN=$(( 10#${SCHEDULED%%:*} * 60 + 10#${SCHEDULED##*:} ))
