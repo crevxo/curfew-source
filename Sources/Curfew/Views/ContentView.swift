@@ -163,8 +163,7 @@ struct ContentView: View {
                 // A new app follows every calendar that exists today. Anything
                 // added later is opt-in, so it cannot silently change this one.
                 rule.skipCalendarIDs = Set(skipDayStore.calendars.map(\.id))
-                ruleStore.add(rule)
-                selection = .rule(rule.id)
+                if ruleStore.add(rule) { selection = .rule(rule.id) }
             }
             .environmentObject(catalog)
         }

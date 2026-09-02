@@ -25,6 +25,7 @@ enum PDFCalendarParser {
         }
 
         let headingYear = detectHeadingYear(in: text)
+        let academicYearHeading = hasAcademicYearRange(in: text)
 
         // A wall-calendar grid says what it means in colour, not in words. Try to
         // read it that way first; only fall back to scanning for dated lines when
@@ -32,7 +33,9 @@ enum PDFCalendarParser {
         let fromGrid = PDFGridParser.parse(document: document, headingYear: headingYear)
         if !fromGrid.isEmpty { return fromGrid }
 
-        let matches = findDates(in: text, headingYear: headingYear)
+        let matches = findDates(in: text,
+                                headingYear: headingYear,
+                                academicYearHeading: academicYearHeading)
         guard !matches.isEmpty else { throw CalendarParseError.nothingFound }
 
         var candidates: [CalendarCandidate] = []
@@ -94,6 +97,11 @@ enum PDFCalendarParser {
         return firstCapture(#"\b(20\d{2})\b"#, in: text)
     }
 
+    static func hasAcademicYearRange(in text: String) -> Bool {
+        text.range(of: #"20\d{2}\s*[-–—/]\s*(?:20)?\d{2}\b"#,
+                   options: .regularExpression) != nil
+    }
+
     private static func firstCapture(_ pattern: String, in text: String) -> Int? {
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
@@ -101,9 +109,11 @@ enum PDFCalendarParser {
         return Int(text[range])
     }
 
-    private static func year(forMonth month: Int, headingStart: Int?) -> Int? {
+    static func year(forMonth month: Int,
+                     headingStart: Int?,
+                     academicYearHeading: Bool) -> Int? {
         guard let headingStart else { return nil }
-        return month >= 7 ? headingStart : headingStart + 1
+        return academicYearHeading && month < 7 ? headingStart + 1 : headingStart
     }
 
     // MARK: - Date extraction
@@ -127,7 +137,9 @@ enum PDFCalendarParser {
 
     /// Scans the whole document rather than a line at a time, because PDFKit's line
     /// breaks do not reliably correspond to rows on the page.
-    private static func findDates(in text: String, headingYear: Int?) -> [DateMatch] {
+    private static func findDates(in text: String,
+                                  headingYear: Int?,
+                                  academicYearHeading: Bool) -> [DateMatch] {
         var results: [DateMatch] = []
 
         // "September 5, 2025" · "Sept 5" · "Oct 13 - 17" · "Nov 24 - Nov 28, 2025"
@@ -142,7 +154,9 @@ enum PDFCalendarParser {
                 let endDay = capture(match, 4, in: text).flatMap { Int($0) }
                 let explicitYear = capture(match, 5, in: text).flatMap { Int($0) }
 
-                guard let startYear = explicitYear ?? year(forMonth: startMonth, headingStart: headingYear),
+                guard let startYear = explicitYear ?? year(forMonth: startMonth,
+                                                           headingStart: headingYear,
+                                                           academicYearHeading: academicYearHeading),
                       let first = makeDate(year: startYear, month: startMonth, day: startDay) else { continue }
 
                 guard let endDay else {
@@ -157,7 +171,9 @@ enum PDFCalendarParser {
                 let endYear: Int
                 if let explicitYear {
                     endYear = endMonth < startMonth ? explicitYear + 1 : explicitYear
-                } else if let inferred = year(forMonth: endMonth, headingStart: headingYear) {
+                } else if let inferred = year(forMonth: endMonth,
+                                              headingStart: headingYear,
+                                              academicYearHeading: academicYearHeading) {
                     endYear = inferred
                 } else {
                     endYear = endMonth < startMonth ? startYear + 1 : startYear
@@ -190,7 +206,9 @@ enum PDFCalendarParser {
                 var explicitYear = capture(match, 3, in: text).flatMap { Int($0) }
                 if let value = explicitYear, value < 100 { explicitYear = 2000 + value }
 
-                guard let resolved = explicitYear ?? year(forMonth: month, headingStart: headingYear),
+                guard let resolved = explicitYear ?? year(forMonth: month,
+                                                          headingStart: headingYear,
+                                                          academicYearHeading: academicYearHeading),
                       let date = makeDate(year: resolved, month: month, day: day) else { continue }
 
                 results.append(DateMatch(range: match.range, days: [date],

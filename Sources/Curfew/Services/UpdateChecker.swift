@@ -109,12 +109,14 @@ enum UpdateChecker {
         case downloadFailed
         case extractFailed
         case notAnApp
+        case helperFailed
 
         var errorDescription: String? {
             switch self {
             case .downloadFailed: return "The update could not be downloaded."
             case .extractFailed:  return "The downloaded update could not be opened."
             case .notAnApp:       return "The downloaded file did not look like a valid app, so nothing was installed."
+            case .helperFailed:    return "The update helper could not be started, so nothing was changed."
             }
         }
     }
@@ -147,10 +149,17 @@ enum UpdateChecker {
                 unzip.waitUntilExit()
                 guard unzip.terminationStatus == 0 else { throw InstallError.extractFailed }
 
-                guard let newApp = verifiedApp(in: extractDir) else { throw InstallError.notAnApp }
+                guard let newApp = verifiedApp(in: extractDir, expectedVersion: release.version) else {
+                    throw InstallError.notAnApp
+                }
 
                 DispatchQueue.main.async {
-                    relaunch(installing: newApp, cleaningUp: workDir)
+                    do {
+                        try relaunch(installing: newApp, cleaningUp: workDir)
+                    } catch {
+                        try? FileManager.default.removeItem(at: workDir)
+                        onFailure(error)
+                    }
                 }
             } catch {
                 try? FileManager.default.removeItem(at: workDir)
@@ -162,7 +171,7 @@ enum UpdateChecker {
     /// Finds the single .app in the extracted download and checks it is at least
     /// plausibly Curfew — same bundle identifier, and its declared executable
     /// actually exists — before anything is allowed to touch /Applications.
-    private static func verifiedApp(in extractDir: URL) -> URL? {
+    private static func verifiedApp(in extractDir: URL, expectedVersion: String) -> URL? {
         let fm = FileManager.default
         let searchRoots = [extractDir] + ((try? fm.contentsOfDirectory(at: extractDir, includingPropertiesForKeys: nil)) ?? [])
 
@@ -170,7 +179,7 @@ enum UpdateChecker {
             let entries = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
             return entries.filter { $0.pathExtension == "app" }
         }
-        guard let appURL = found.first else { return nil }
+        guard found.count == 1, let appURL = found.first else { return nil }
 
         let infoPlistURL = appURL.appendingPathComponent("Contents/Info.plist")
         guard let plistData = try? Data(contentsOf: infoPlistURL),
@@ -178,7 +187,9 @@ enum UpdateChecker {
               let bundleID = plist["CFBundleIdentifier"] as? String,
               bundleID == Bundle.main.bundleIdentifier,
               let executable = plist["CFBundleExecutable"] as? String,
-              fm.fileExists(atPath: appURL.appendingPathComponent("Contents/MacOS/\(executable)").path)
+              let version = plist["CFBundleShortVersionString"] as? String,
+              normalizedVersion(version) == normalizedVersion(expectedVersion),
+              fm.isExecutableFile(atPath: appURL.appendingPathComponent("Contents/MacOS/\(executable)").path)
         else { return nil }
 
         return appURL
@@ -187,15 +198,21 @@ enum UpdateChecker {
     /// Writes a small helper script that waits for this process to exit, swaps
     /// the app bundle, reopens it, and cleans up after itself — then launches that
     /// script as an independent process and quits.
-    private static func relaunch(installing newApp: URL, cleaningUp workDir: URL) {
+    private static func normalizedVersion(_ raw: String) -> String {
+        raw.lowercased().hasPrefix("v") ? String(raw.dropFirst()) : raw
+    }
+
+    private static func relaunch(installing newApp: URL, cleaningUp workDir: URL) throws {
         let currentApp = URL(fileURLWithPath: Bundle.main.bundlePath)
         let scriptURL = workDir.appendingPathComponent("finish_update.sh")
+        let backupApp = currentApp.deletingLastPathComponent()
+            .appendingPathComponent(".Curfew-update-backup-\(UUID().uuidString).app")
 
         let script = #"""
 #!/bin/bash
 # Generated once per update, deleted after it runs.
 set -u
-PID="$1"; NEW_APP="$2"; DEST_APP="$3"; WORK_DIR="$4"
+PID="$1"; NEW_APP="$2"; DEST_APP="$3"; WORK_DIR="$4"; BACKUP_APP="$5"
 
 # Wait for Curfew to actually quit before touching its own bundle. Capped so a
 # stray "Cancel" on the unsaved-changes prompt cannot leave this running forever.
@@ -204,10 +221,20 @@ for _ in $(seq 1 300); do
   sleep 1
 done
 
-if [ -d "$NEW_APP" ]; then
-  rm -rf "$DEST_APP"
-  ditto "$NEW_APP" "$DEST_APP"
-  /usr/bin/open "$DEST_APP"
+# If termination was cancelled, leave the running app completely untouched.
+if kill -0 "$PID" 2>/dev/null; then
+  rm -rf "$WORK_DIR"
+  exit 0
+fi
+
+if [ -d "$NEW_APP" ] && mv "$DEST_APP" "$BACKUP_APP"; then
+  if /usr/bin/ditto "$NEW_APP" "$DEST_APP"; then
+    rm -rf "$BACKUP_APP"
+  else
+    rm -rf "$DEST_APP"
+    mv "$BACKUP_APP" "$DEST_APP"
+  fi
+  [ -d "$DEST_APP" ] && /usr/bin/open "$DEST_APP"
 fi
 
 rm -rf "$WORK_DIR"
@@ -225,12 +252,12 @@ rm -f "$0"
                 String(ProcessInfo.processInfo.processIdentifier),
                 newApp.path,
                 currentApp.path,
-                workDir.path
+                workDir.path,
+                backupApp.path
             ]
             try helper.run()   // deliberately not waited on: it must outlive this process
         } catch {
-            try? FileManager.default.removeItem(at: workDir)
-            return
+            throw InstallError.helperFailed
         }
 
         NSApp.terminate(nil)

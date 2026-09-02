@@ -9,6 +9,7 @@ struct StatusView: View {
     @State private var now = Date()
     @State private var expectedCount = 0
     @State private var missingCount = 0
+    @State private var recoveryMissing = false
     @State private var healthCheck: Task<Void, Never>?
     @State private var permissionGaps: [String] = []
 
@@ -72,10 +73,13 @@ struct StatusView: View {
         healthCheck?.cancel()
         healthCheck = Task.detached(priority: .utility) {
             let missing = wanted.filter { !LaunchdManager.isLoaded(label: $0) }.count
+            let recoveryMissing = !wanted.isEmpty
+                && !LaunchdManager.isLoaded(label: LaunchdManager.catchUpLabel)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 self.expectedCount = wanted.count
                 self.missingCount = missing
+                self.recoveryMissing = recoveryMissing
             }
         }
     }
@@ -159,15 +163,18 @@ struct StatusView: View {
     private var healthCard: some View {
         Card("Status") {
             HStack(spacing: 12) {
-                Image(systemName: missingCount == 0 ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(missingCount == 0 ? .green : .orange)
+                Image(systemName: missingCount == 0 && !recoveryMissing
+                      ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(missingCount == 0 && !recoveryMissing ? .green : .orange)
                     .font(.title3)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(missingCount == 0
+                    Text(recoveryMissing
+                         ? "Wake recovery is not loaded"
+                         : missingCount == 0
                          ? "\(expectedCount) scheduled \(expectedCount == 1 ? "action" : "actions") handed to macOS"
                          : "\(missingCount) of \(expectedCount) scheduled actions are not loaded")
                         .fontWeight(.medium)
-                    Text(missingCount == 0
+                    Text(missingCount == 0 && !recoveryMissing
                          ? "Runs with the app closed."
                          : "Try the refresh button in the sidebar.")
                         .font(.caption)

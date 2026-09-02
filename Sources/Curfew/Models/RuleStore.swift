@@ -38,45 +38,56 @@ final class RuleStore: ObservableObject {
         }
     }
 
-    func save() {
+    @discardableResult
+    func save() -> Bool {
         // Refuse to write over a file we could not read and could not preserve.
-        guard !loadFailed else { return }
+        guard !loadFailed else { return false }
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(rules).write(to: Paths.rulesFile, options: .atomic)
+            return true
         } catch {
             lastError = "Could not save your rules: \(error.localizedDescription)"
+            return false
         }
     }
 
     // MARK: - Editing
 
-    func add(_ rule: Rule) {
+    @discardableResult
+    func add(_ rule: Rule) -> Bool {
         rules.append(rule)
-        save()
-        applySchedule(for: rule)
+        if save() {
+            applySchedule(for: rule)
+            return true
+        } else {
+            rules.removeAll { $0.id == rule.id }
+            return false
+        }
     }
 
     /// Replaces a rule and rebuilds its launchd jobs. The old jobs are removed by
     /// label first, because renaming a rule changes the label it schedules under.
     func update(_ rule: Rule, previous: Rule?) {
-        if let previous, previous.slug != rule.slug {
-            LaunchdManager.remove(rule: previous)
-        }
+        let savedRules = rules
         if let index = rules.firstIndex(where: { $0.id == rule.id }) {
             rules[index] = rule
         } else {
             rules.append(rule)
         }
-        save()
+        guard save() else { rules = savedRules; return }
+        if let previous, previous.slug != rule.slug {
+            LaunchdManager.remove(rule: previous)
+        }
         applySchedule(for: rule)
     }
 
     func delete(_ rule: Rule) {
-        LaunchdManager.remove(rule: rule)
+        let savedRules = rules
         rules.removeAll { $0.id == rule.id }
-        save()
+        guard save() else { rules = savedRules; return }
+        LaunchdManager.remove(rule: rule)
     }
 
     func setEnabled(_ enabled: Bool, for rule: Rule) {
@@ -101,12 +112,13 @@ final class RuleStore: ObservableObject {
     /// everywhere: a newly imported calendar starts unticked, and you say which apps
     /// should follow it.
     func adoptExistingCalendars(_ ids: Set<UUID>) {
+        let savedRules = rules
         var changed = false
         for index in rules.indices where rules[index].skipCalendarIDs == nil {
             rules[index].skipCalendarIDs = ids
             changed = true
         }
-        if changed { save() }
+        if changed, !save() { rules = savedRules }
     }
 
     /// Drops a deleted calendar from every app that referenced it.
@@ -115,12 +127,13 @@ final class RuleStore: ObservableObject {
     /// exists, which reads as "follows nothing" and would quietly stop it pausing
     /// on any day at all.
     func forgetCalendar(_ id: UUID) {
+        let savedRules = rules
         var changed = false
         for index in rules.indices where rules[index].skipCalendarIDs?.contains(id) == true {
             rules[index].skipCalendarIDs?.remove(id)
             changed = true
         }
-        if changed { save() }
+        if changed, !save() { rules = savedRules }
     }
 
     /// Rewrites every job from scratch. Useful after a macOS update or if the

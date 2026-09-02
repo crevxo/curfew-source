@@ -83,7 +83,6 @@ final class SkipDayStore: ObservableObject {
         guard let data = try? Data(contentsOf: Paths.calendarsFile) else { return }
         do {
             calendars = try JSONDecoder().decode([SkipCalendar].self, from: data)
-            writeDateFiles()
         } catch {
             // Nothing here may fall through to a code path that writes: doing so
             // would overwrite a file that is unreadable but still recoverable.
@@ -92,6 +91,12 @@ final class SkipDayStore: ObservableObject {
                 ? "Your skip calendars could not be read, so the list started empty. The old file was kept as calendars.json.bad."
                 : "Your skip calendars could not be read, and the file could not be set aside. Nothing has been changed."
             loadFailed = !saved
+            return
+        }
+        do {
+            try writeDateFiles()
+        } catch {
+            lastError = "Your calendars loaded, but their schedule files could not be refreshed: \(error.localizedDescription)"
         }
     }
 
@@ -101,32 +106,32 @@ final class SkipDayStore: ObservableObject {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(calendars).write(to: Paths.calendarsFile, options: .atomic)
+            try writeDateFiles()
         } catch {
             lastError = "Could not save your skip calendars: \(error.localizedDescription)"
         }
-        writeDateFiles()
     }
 
     /// Mirrors each calendar to a plain text file, one ISO date per line. This is
     /// what the scheduled jobs actually read — they cannot parse JSON, and a flat
     /// list stays readable and hand-editable.
-    private func writeDateFiles() {
+    private func writeDateFiles() throws {
         let fileManager = FileManager.default
-        try? fileManager.createDirectory(at: Paths.skipDirectory, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: Paths.skipDirectory, withIntermediateDirectories: true)
 
         var expected = Set<String>()
         for calendar in calendars {
             expected.insert(calendar.dateFileName)
             let body = calendar.sortedDates.map { Self.dayFormatter.string(from: $0) }.joined(separator: "\n")
             let text = body.isEmpty ? "" : body + "\n"
-            try? text.write(to: Paths.skipFile(for: calendar), atomically: true, encoding: .utf8)
+            try text.write(to: Paths.skipFile(for: calendar), atomically: true, encoding: .utf8)
         }
 
         // Sweep up files belonging to calendars that no longer exist.
         let existing = (try? fileManager.contentsOfDirectory(at: Paths.skipDirectory,
                                                              includingPropertiesForKeys: nil)) ?? []
         for url in existing where url.pathExtension == "txt" && !expected.contains(url.lastPathComponent) {
-            try? fileManager.removeItem(at: url)
+            try fileManager.removeItem(at: url)
         }
     }
 

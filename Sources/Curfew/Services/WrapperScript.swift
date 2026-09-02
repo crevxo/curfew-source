@@ -79,7 +79,8 @@ if [ "$MANUAL" -eq 0 ] && [ -n "$KEY" ]; then
       exit 0
     fi
   fi
-  trap 'touch "$DONE_FILE"; rmdir "$LOCK_DIR" 2>/dev/null' EXIT
+  COMPLETED=0
+  trap '[ "$COMPLETED" -eq 1 ] && touch "$DONE_FILE"; rmdir "$LOCK_DIR" 2>/dev/null' EXIT
   find "$STATE_DIR" -type f -name '*.done' -mtime +14 -delete 2>/dev/null
 fi
 
@@ -139,10 +140,13 @@ dock_remove() {
      /usr/bin/defaults import com.apple.dock "$tmp" 2>/dev/null; then
     /usr/bin/killall Dock 2>/dev/null
     log "removed $APP_NAME from the Dock"
+    rm -f "$tmp"
+    return 0
   else
     log "could not remove $APP_NAME from the Dock"
+    rm -f "$tmp"
+    return 1
   fi
-  rm -f "$tmp"
 }
 
 # ------------------------------------------------------------------ skip day?
@@ -151,8 +155,13 @@ dock_remove() {
 TODAY="$(date '+%Y-%m-%d')"
 i=0
 for file in ${SKIP_FILES+"${SKIP_FILES[@]}"}; do
-  if [ -f "$file" ] && grep -qx "$TODAY" "$file"; then
+  if [ ! -f "$file" ]; then
+    log "failed — skip calendar ${SKIP_NAMES[$i]} is unavailable"
+    exit 1
+  fi
+  if grep -qx "$TODAY" "$file"; then
     log "skipped — $TODAY is a day off on ${SKIP_NAMES[$i]}"
+    [ "$MANUAL" -eq 1 ] || COMPLETED=1
     exit 0
   fi
   i=$((i + 1))
@@ -169,6 +178,7 @@ if [ -n "$SCHEDULED" ] && [ "$WINDOW" -gt 0 ] 2>/dev/null; then
   if [ "$DRIFT" -lt -60 ]; then DRIFT=$(( DRIFT + 1440 )); fi
   if [ "$DRIFT" -gt "$WINDOW" ]; then
     log "skipped — ${DRIFT} min late for the $SCHEDULED slot (limit ${WINDOW} min)"
+    [ "$MANUAL" -eq 1 ] || COMPLETED=1
     exit 0
   fi
 fi
@@ -193,6 +203,10 @@ case "$ACTION" in
     if is_running; then
       if [ "$MODE" = "force" ]; then
         /usr/bin/pkill -9 -f "$EXEC_PATTERN" 2>/dev/null
+        if is_running; then
+          log "failed to force quit $APP_NAME"
+          exit 1
+        fi
         log "force quit $APP_NAME"
       else
         # Ask the app to quit the way Command-Q does.
@@ -223,6 +237,10 @@ case "$ACTION" in
           log "quit $APP_NAME"
         else
           /usr/bin/pkill -9 -f "$EXEC_PATTERN" 2>/dev/null
+          if is_running; then
+            log "failed — $APP_NAME ignored the quit request and could not be forced"
+            exit 1
+          fi
           log "$APP_NAME ignored the quit request, so it was forced"
         fi
       fi
@@ -232,7 +250,7 @@ case "$ACTION" in
 
     # The Dock is tidied either way: the point is that the app is not on show,
     # whether or not it happened to be running.
-    [ "$DOCK" = "remove" ] && dock_remove
+    if [ "$DOCK" = "remove" ] && ! dock_remove; then exit 1; fi
     ;;
 
   *)
@@ -241,6 +259,7 @@ case "$ACTION" in
     ;;
 esac
 
+[ "$MANUAL" -eq 1 ] || COMPLETED=1
 exit 0
 """#
 }
