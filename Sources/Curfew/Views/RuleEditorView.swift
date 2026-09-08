@@ -236,6 +236,24 @@ struct RuleEditorView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 22)
             }
+        } else if let installed = InstalledService.forApp(bundleID: draft.bundleID,
+                                                          appPath: draft.appPath) {
+            Divider()
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(draft.appName) runs something in the background")
+                        .font(.caption)
+                    Text(installed.runsAsRoot
+                         ? "It installs a service (\(installed.label)) that keeps running after the app is quit. Curfew cannot stop it without an administrator password, so it will report what is still running instead of calling the app closed."
+                         : "It installs a service (\(installed.label)) that keeps running after the app is quit. Curfew will try to stop it as well, and say so if it cannot.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+            }
         }
     }
 

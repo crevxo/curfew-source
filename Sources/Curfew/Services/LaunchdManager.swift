@@ -64,6 +64,12 @@ enum LaunchdManager {
             if rule.removeFromDockOnClose { arguments.append(contentsOf: ["--dock", "remove"]) }
             if rule.stopBackgroundServiceOnClose, let service = rule.backgroundService {
                 arguments.append(contentsOf: ["--service", service.key])
+            } else if let installed = InstalledService.forApp(bundleID: rule.bundleID,
+                                                              appPath: rule.appPath),
+                      !installed.programPath.isEmpty {
+                // Not a service Curfew can switch off, but it can still watch for it
+                // and say so rather than reporting a close it did not achieve.
+                arguments.append(contentsOf: ["--watch", installed.programPath])
             }
         }
 

@@ -31,7 +31,7 @@ LOG_FILE="$SUPPORT_DIR/activity.log"
 
 ACTION=""; APP_PATH=""; BUNDLE_ID=""; APP_NAME=""
 SCHEDULED=""; WINDOW="0"; MODE="graceful"; RULE=""; DOCK=""; KEY=""; MANUAL=0
-SERVICE=""
+SERVICE=""; WATCH=""
 SKIP_NAMES=(); SKIP_FILES=()
 
 while [ $# -gt 0 ]; do
@@ -47,6 +47,7 @@ while [ $# -gt 0 ]; do
     --dock)      DOCK="$2";      shift 2 ;;
     --key)       KEY="$2";       shift 2 ;;
     --service)   SERVICE="$2";   shift 2 ;;
+    --watch)     WATCH="$2";     shift 2 ;;
     --manual)    MANUAL=1;       shift ;;
     # Each calendar arrives as its name followed by its file, so the log can say
     # which one caused a skip rather than quoting a filename.
@@ -131,6 +132,74 @@ stop_service() {
       return 1
       ;;
   esac
+}
+
+# The process a handled service is allowed to leave behind. Mullvad's daemon runs
+# at boot whatever Curfew does and cannot be stopped without an administrator
+# password; what matters is that it has been disconnected, which stop_service has
+# already done by the time this is consulted.
+service_keep_pattern() {
+  case "$SERVICE" in
+    mullvad) printf '%s' "Contents/Resources/mullvad-daemon" ;;
+    *)       printf '' ;;
+  esac
+}
+
+# Anything still running out of the app's own bundle after a quit is still the
+# app, still working. This is the check that was missing: a close used to be
+# called a success purely because the window had gone.
+check_leftovers() {
+  local pattern keep pid command survivors remaining first owner
+  pattern="$(printf '%s' "$APP_PATH/" | sed 's/[][\.*^$(){}?+|\/]/\\&/g')"
+  keep="$(service_keep_pattern)"
+
+  # A service does not have to live inside the app. Anything launchd was found to
+  # run on the app's behalf is watched by its own path as well.
+  if [ -n "$WATCH" ]; then
+    pattern="$pattern|$(printf '%s' "$WATCH" | sed 's/[][\.*^$(){}?+|\/]/\\&/g')"
+  fi
+
+  survivors=""
+  for pid in $(/usr/bin/pgrep -f "$pattern" 2>/dev/null); do
+    command="$(/bin/ps -o command= -p "$pid" 2>/dev/null)"
+    if [ -n "$keep" ]; then
+      case "$command" in *"$keep"*) continue ;; esac
+    fi
+    survivors="$survivors $pid"
+  done
+  [ -z "$survivors" ] && return 0
+
+  # Asked to stop the same polite way the app itself is asked.
+  kill -TERM $survivors 2>/dev/null
+  for _ in 1 2 3 4 5; do
+    sleep 1
+    remaining=""
+    for pid in $survivors; do
+      # ps, not kill -0: asking to signal a process owned by root fails with
+      # "not permitted", which is indistinguishable from the process being gone
+      # and would have this report a service it never actually stopped.
+      /bin/ps -p "$pid" -o pid= >/dev/null 2>&1 && remaining="$remaining $pid"
+    done
+    survivors="$remaining"
+    [ -z "$survivors" ] && break
+  done
+
+  if [ -z "$survivors" ]; then
+    log "stopped what $APP_NAME left running in the background"
+    return 0
+  fi
+
+  set -- $survivors
+  first="$1"
+  owner="$(/bin/ps -o user= -p "$first" 2>/dev/null | tr -d '[:space:]')"
+  if [ "$owner" = "root" ]; then
+    # Curfew cannot touch a root service, and running again in five minutes will
+    # not change that, so this is reported once rather than retried forever.
+    log "$APP_NAME quit, but it runs a background service as root that Curfew cannot stop without an administrator password"
+    return 0
+  fi
+  log "failed — $APP_NAME quit but something it left running would not stop"
+  return 1
 }
 
 # ------------------------------------------------------------------- Dock edits
@@ -242,8 +311,8 @@ case "$ACTION" in
   close)
     # The background half is stopped first: it is the part still doing something,
     # and quitting the window can take the app's own controls down with it.
-    SERVICE_FAILED=0
-    stop_service || SERVICE_FAILED=1
+    CLOSE_INCOMPLETE=0
+    stop_service || CLOSE_INCOMPLETE=1
 
     if is_running; then
       if [ "$MODE" = "force" ]; then
@@ -293,14 +362,18 @@ case "$ACTION" in
       log "nothing to do — $APP_NAME was not running"
     fi
 
+    # Whatever route the quit took, the app is only closed if nothing of it is
+    # still running.
+    check_leftovers || CLOSE_INCOMPLETE=1
+
     # The Dock is tidied either way: the point is that the app is not on show,
     # whether or not it happened to be running.
     if [ "$DOCK" = "remove" ] && ! dock_remove; then exit 1; fi
 
     # Leaving this unfinished means no completion marker is written, so the
-    # five-minute recovery job tries the shutoff again rather than the app being
-    # reported closed while its service is still up.
-    [ "$SERVICE_FAILED" -eq 0 ] || exit 1
+    # five-minute recovery job tries again rather than the app being reported
+    # closed while part of it is still running.
+    [ "$CLOSE_INCOMPLETE" -eq 0 ] || exit 1
     ;;
 
   *)
