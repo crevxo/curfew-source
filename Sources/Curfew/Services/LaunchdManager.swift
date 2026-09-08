@@ -62,6 +62,9 @@ enum LaunchdManager {
         if action == .close {
             arguments.append(contentsOf: ["--mode", rule.closeMode.rawValue])
             if rule.removeFromDockOnClose { arguments.append(contentsOf: ["--dock", "remove"]) }
+            if rule.stopBackgroundServiceOnClose, let service = rule.backgroundService {
+                arguments.append(contentsOf: ["--service", service.key])
+            }
         }
 
         // Only the calendars this app follows are handed to the job, which is what

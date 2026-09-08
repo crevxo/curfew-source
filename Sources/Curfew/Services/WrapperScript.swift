@@ -31,6 +31,7 @@ LOG_FILE="$SUPPORT_DIR/activity.log"
 
 ACTION=""; APP_PATH=""; BUNDLE_ID=""; APP_NAME=""
 SCHEDULED=""; WINDOW="0"; MODE="graceful"; RULE=""; DOCK=""; KEY=""; MANUAL=0
+SERVICE=""
 SKIP_NAMES=(); SKIP_FILES=()
 
 while [ $# -gt 0 ]; do
@@ -45,6 +46,7 @@ while [ $# -gt 0 ]; do
     --rule)      RULE="$2";      shift 2 ;;
     --dock)      DOCK="$2";      shift 2 ;;
     --key)       KEY="$2";       shift 2 ;;
+    --service)   SERVICE="$2";   shift 2 ;;
     --manual)    MANUAL=1;       shift ;;
     # Each calendar arrives as its name followed by its file, so the log can say
     # which one caused a skip rather than quoting a filename.
@@ -92,6 +94,44 @@ EXEC_PATTERN="$(printf '%s' "$APP_PATH/Contents/MacOS/" | sed 's/[][\.*^$(){}?+|
 # Curfew's own binary, used to send the polite quit under Curfew's identity.
 CURFEW_BIN="/Applications/Curfew.app/Contents/MacOS/Curfew"
 is_running() { /usr/bin/pgrep -f "$EXEC_PATTERN" >/dev/null 2>&1; }
+
+# --------------------------------------------------------- background services
+# A few apps keep a privileged service running after their window is gone, so
+# quitting them closes only the visible half. Mullvad is the case that matters
+# here: the VPN stays connected, and with the window shut there is no menu bar
+# icon left to show it.
+#
+# Each service is handled by name, and the commands live here rather than being
+# passed in, so nothing the app writes ends up being run as a shell command.
+stop_service() {
+  case "$SERVICE" in
+    mullvad)
+      cli="/usr/local/bin/mullvad"
+      if [ ! -x "$cli" ]; then
+        log "failed — could not disconnect the VPN, $cli is missing"
+        return 1
+      fi
+      "$cli" disconnect >/dev/null 2>&1
+      # Tearing the tunnel down is not instant, and reporting a disconnect that
+      # did not happen is the exact failure this whole step exists to prevent.
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        case "$("$cli" status 2>/dev/null | head -n 1)" in
+          Disconnected*) log "disconnected the VPN"; return 0 ;;
+        esac
+        sleep 1
+      done
+      log "failed — the VPN did not disconnect"
+      return 1
+      ;;
+    "")
+      return 0
+      ;;
+    *)
+      log "failed — unknown background service '$SERVICE'"
+      return 1
+      ;;
+  esac
+}
 
 # ------------------------------------------------------------------- Dock edits
 # Only the permanently pinned icon is touched, and only on close. There is no need
@@ -200,6 +240,11 @@ case "$ACTION" in
     ;;
 
   close)
+    # The background half is stopped first: it is the part still doing something,
+    # and quitting the window can take the app's own controls down with it.
+    SERVICE_FAILED=0
+    stop_service || SERVICE_FAILED=1
+
     if is_running; then
       if [ "$MODE" = "force" ]; then
         /usr/bin/pkill -9 -f "$EXEC_PATTERN" 2>/dev/null
@@ -251,6 +296,11 @@ case "$ACTION" in
     # The Dock is tidied either way: the point is that the app is not on show,
     # whether or not it happened to be running.
     if [ "$DOCK" = "remove" ] && ! dock_remove; then exit 1; fi
+
+    # Leaving this unfinished means no completion marker is written, so the
+    # five-minute recovery job tries the shutoff again rather than the app being
+    # reported closed while its service is still up.
+    [ "$SERVICE_FAILED" -eq 0 ] || exit 1
     ;;
 
   *)

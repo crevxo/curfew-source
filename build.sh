@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 ROOT="$PWD"
 APP_NAME="Curfew"
 BUNDLE_ID="com.curfew.app"
-VERSION="1.3"
+VERSION="1.4"
 # The app is built straight into /Applications so there is only ever one copy of
 # it on the machine. Assembly happens in a staging folder first, so a failed build
 # cannot leave a half-written app behind.

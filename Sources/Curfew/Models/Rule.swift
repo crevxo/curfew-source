@@ -125,6 +125,17 @@ struct Rule: Identifiable, Codable, Hashable {
     /// by itself.
     var removeFromDockOnClose: Bool = false
 
+    /// Shut down the app's background half as well, for the apps that have one.
+    /// Defaults on, and does nothing at all for an app with no such service: a
+    /// close that leaves the app still working is the wrong answer often enough
+    /// that it should not have to be found and switched on first.
+    var stopBackgroundServiceOnClose: Bool = true
+
+    /// The background service this rule's app runs, if Curfew knows of one.
+    var backgroundService: BackgroundService? {
+        BackgroundService.forBundleID(bundleID)
+    }
+
     var enabled: Bool = true
 
     // MARK: - Codable
@@ -153,6 +164,7 @@ struct Rule: Identifiable, Codable, Hashable {
         latenessWindowMinutes = value(.latenessWindowMinutes, 120)
         skipCalendarIDs = try? container.decodeIfPresent(Set<UUID>.self, forKey: .skipCalendarIDs)
         removeFromDockOnClose = value(.removeFromDockOnClose, false)
+        stopBackgroundServiceOnClose = value(.stopBackgroundServiceOnClose, true)
         enabled = value(.enabled, true)
     }
 

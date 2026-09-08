@@ -210,11 +210,31 @@ struct RuleEditorView: View {
                             Toggle("Remove from Dock", isOn: $draft.removeFromDockOnClose)
                                 .help("Unpins the app so it is not on show once it has quit. Opening it again puts it back by itself.")
 
+                            backgroundServiceRow
+
                             if draft.closeMode == .graceful { automationRow }
                         }
                         .padding(.leading, 22)
                     }
                 }
+            }
+        }
+    }
+
+    /// Shown only for the apps that actually have a second half to shut down, with
+    /// the reason spelled out: the whole problem with this one is that there is
+    /// nothing on screen to tell you the app is still running.
+    @ViewBuilder
+    private var backgroundServiceRow: some View {
+        if let service = draft.backgroundService {
+            Divider()
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(service.toggleLabel, isOn: $draft.stopBackgroundServiceOnClose)
+                Text(service.explanation)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 22)
             }
         }
     }
