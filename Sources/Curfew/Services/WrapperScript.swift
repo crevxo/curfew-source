@@ -96,6 +96,27 @@ EXEC_PATTERN="$(printf '%s' "$APP_PATH/Contents/MacOS/" | sed 's/[][\.*^$(){}?+|
 CURFEW_BIN="/Applications/Curfew.app/Contents/MacOS/Curfew"
 is_running() { /usr/bin/pgrep -f "$EXEC_PATTERN" >/dev/null 2>&1; }
 
+# Runs a command and gives up on it after N seconds. macOS ships no timeout(1).
+run_bounded() {
+  local limit="$1"; shift
+  # The group's own stderr is dropped so the shell's "Terminated" job notice for
+  # a command that had to be killed does not land in the launchd error log.
+  {
+    "$@" &
+    local pid=$! ticks=0 max=$(( limit * 4 ))
+    while kill -0 "$pid" 2>/dev/null; do
+      if [ "$ticks" -ge "$max" ]; then
+        kill -TERM "$pid" 2>/dev/null; sleep 1; kill -KILL "$pid" 2>/dev/null
+        wait "$pid"
+        return 124
+      fi
+      sleep 0.25
+      ticks=$((ticks + 1))
+    done
+    wait "$pid"
+  } 2>/dev/null
+}
+
 # --------------------------------------------------------- background services
 # A few apps keep a privileged service running after their window is gone, so
 # quitting them closes only the visible half. Mullvad is the case that matters
@@ -112,11 +133,15 @@ stop_service() {
         log "failed — could not disconnect the VPN, $cli is missing"
         return 1
       fi
-      "$cli" disconnect >/dev/null 2>&1
+      # Every call to the CLI is bounded. It talks to the daemon over a local
+      # socket and waits for an answer, so a daemon caught mid-sleep can leave it
+      # waiting indefinitely — which used to freeze the whole close with nothing
+      # written to the log at all.
+      run_bounded 8 "$cli" disconnect >/dev/null 2>&1
       # Tearing the tunnel down is not instant, and reporting a disconnect that
       # did not happen is the exact failure this whole step exists to prevent.
       for _ in 1 2 3 4 5 6 7 8 9 10; do
-        case "$("$cli" status 2>/dev/null | head -n 1)" in
+        case "$(run_bounded 5 "$cli" status 2>/dev/null | head -n 1)" in
           Disconnected*) log "disconnected the VPN"; return 0 ;;
         esac
         sleep 1

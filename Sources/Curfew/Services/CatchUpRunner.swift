@@ -26,9 +26,18 @@ enum CatchUpRunner {
               let weekday = Weekday(rawValue: rawWeekday) else { return }
         let nowMinutes = (components.hour ?? 0) * 60 + (components.minute ?? 0)
 
-        for rule in rules where rule.enabled && rule.weekdays.contains(weekday) && !rule.appPath.isEmpty {
+        let activity = (try? String(contentsOf: Paths.activityLog, encoding: .utf8)) ?? ""
+
+        for rule in rules where rule.enabled && !rule.appPath.isEmpty {
             let selected = rule.skipCalendarIDs.map { ids in calendars.filter { ids.contains($0.id) } } ?? calendars
             let skipFiles = selected.map { ($0.name, Paths.skipFile(for: $0)) }
+
+            // A close that never ran must not be lost because the day rolled over:
+            // the app it was meant to stop is still up, and may keep a service
+            // running with nothing on screen to show it.
+            recoverMissedClose(for: rule, now: now, activity: activity)
+
+            guard rule.weekdays.contains(weekday) else { continue }
 
             // Reconcile only the latest action that should have happened. If the
             // Mac wakes after both an open and a close slot, opening and then
@@ -38,6 +47,106 @@ enum CatchUpRunner {
                                    LaunchdManager.wrapperArguments(for: rule,
                                                                    action: action,
                                                                    skipCalendars: skipFiles))
+        }
+    }
+
+    private static let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    /// A failing recovery is retried a few times, not every five minutes for days.
+    static let maxRecoveryAttempts = 3
+
+    /// Runs the most recent earlier close that was never completed, so a close
+    /// missed while the Mac slept or was shut is made good at the next opportunity
+    /// rather than waiting for the following afternoon.
+    ///
+    /// What keeps this from closing something the user wants open:
+    /// - today's open must not have run, be running, or be about to run;
+    /// - no open may have completed since the missed close (rules that open in
+    ///   the evening and close the next morning);
+    /// - the rule must have done something in the last 14 days, so one made this
+    ///   morning does not "recover" a close it was never scheduled for;
+    /// - each missed close is retried a bounded number of times.
+    ///
+    /// Today's skip calendars are deliberately not applied: they say whether the
+    /// app should be *opened* today, not whether a service left running from an
+    /// earlier day may stay up.
+    static func recoverMissedClose(for rule: Rule,
+                                   now: Date,
+                                   activity: String,
+                                   runStateDirectory: URL = Paths.runStateDirectory,
+                                   calendar: Calendar = .current,
+                                   run: ([String]) -> ShellResult = { LaunchdManager.run("/bin/bash", $0) }) {
+        guard rule.closesEnabled else { return }
+        let fm = FileManager.default
+        let today = dayFormatter.string(from: now)
+        func state(_ day: String, _ action: RuleAction, _ suffix: String) -> URL {
+            runStateDirectory.appendingPathComponent(
+                "\(day)-\(LaunchdManager.label(for: rule, action: action)).\(suffix)")
+        }
+
+        if rule.opensEnabled {
+            // Done, mid-run (the wrapper holds this lock until it finishes), or
+            // within the minute launchd is about to start it.
+            if fm.fileExists(atPath: state(today, .open, "done").path) { return }
+            if fm.fileExists(atPath: state(today, .open, "done.lock").path) { return }
+            let parts = calendar.dateComponents([.hour, .minute], from: now)
+            let nowMinutes = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+            let openMinutes = rule.openTime.hour * 60 + rule.openTime.minute
+            let weekdayRaw = calendar.component(.weekday, from: now)
+            if let weekday = Weekday(rawValue: weekdayRaw), rule.weekdays.contains(weekday),
+               nowMinutes >= openMinutes, nowMinutes - openMinutes < 2 { return }
+        }
+
+        for offset in 1...3 {
+            guard let day = calendar.date(byAdding: .day, value: -offset, to: now),
+                  let raw = calendar.dateComponents([.weekday], from: day).weekday,
+                  let weekday = Weekday(rawValue: raw),
+                  rule.weekdays.contains(weekday) else { continue }
+
+            let dayString = dayFormatter.string(from: day)
+            if fm.fileExists(atPath: state(dayString, .close, "done").path) { return }
+
+            // An open later that same day came after the close, so the app is
+            // running on purpose, not left over.
+            let opensAfterClose = rule.opensEnabled
+                && rule.openTime.hour * 60 + rule.openTime.minute
+                    > rule.closeTime.hour * 60 + rule.closeTime.minute
+            if opensAfterClose, fm.fileExists(atPath: state(dayString, .open, "done").path) { return }
+
+            let attemptsFile = state(dayString, .close, "recovery-attempts")
+            let attempts = (try? String(contentsOf: attemptsFile, encoding: .utf8))
+                .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+            if attempts >= maxRecoveryAttempts { return }
+
+            guard let cutoff = calendar.date(byAdding: .day, value: -14, to: now) else { return }
+            let since = dayFormatter.string(from: cutoff)
+            let isLive = activity.split(separator: "\n").contains { line in
+                let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+                return fields.count >= 2 && String(fields[1]) == rule.displayName
+                    && String(fields[0].prefix(10)) >= since
+            }
+            guard isLive else { return }
+
+            // Manual, so the wrapper does not claim today's close for a close that
+            // belongs to an earlier day. The marker is written here instead.
+            var arguments = LaunchdManager.wrapperArguments(for: rule,
+                                                            action: .close,
+                                                            skipCalendars: [],
+                                                            manual: true)
+            if let index = arguments.firstIndex(of: "--window"), index + 1 < arguments.count {
+                arguments[index + 1] = "0"
+            }
+            if run(arguments).succeeded {
+                fm.createFile(atPath: state(dayString, .close, "done").path, contents: Data())
+            } else {
+                try? String(attempts + 1).write(to: attemptsFile, atomically: true, encoding: .utf8)
+            }
+            return
         }
     }
 

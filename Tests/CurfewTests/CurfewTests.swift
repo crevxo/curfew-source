@@ -101,4 +101,125 @@ final class CurfewTests: XCTestCase {
         try text.write(to: url, atomically: true, encoding: .utf8)
         return try ICSParser.parse(url: url)
     }
+
+    // MARK: - Missed-close recovery
+
+    private struct RecoveryFixture {
+        let dir: URL
+        var rule = Rule()
+        var runs: [[String]] = []
+        let now: Date
+        let day: (Int) -> String
+
+        init(openTime: TimeOfDay = TimeOfDay(hour: 8, minute: 0),
+             closeTime: TimeOfDay = TimeOfDay(hour: 15, minute: 25)) throws {
+            dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("curfew-test-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            rule.name = "Probe"
+            rule.appPath = "/Applications/Probe.app"
+            rule.appName = "Probe"
+            rule.bundleID = "com.example.probe"
+            rule.openTime = openTime
+            rule.closeTime = closeTime
+            rule.weekdays = Set(Weekday.allCases)
+
+            var c = DateComponents(year: 2026, month: 10, day: 14, hour: 8, minute: 40)
+            c.timeZone = TimeZone.current
+            now = Calendar.current.date(from: c)!
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = "yyyy-MM-dd"
+            let n = now
+            day = { offset in f.string(from: Calendar.current.date(byAdding: .day, value: offset, to: n)!) }
+        }
+
+        var activity: String { "\(day(-1)) 08:00:00\tProbe\topen\topened Probe\n" }
+
+        func mark(_ offset: Int, _ action: RuleAction, _ suffix: String = "done") {
+            let name = "\(day(offset))-\(LaunchdManager.label(for: rule, action: action)).\(suffix)"
+            FileManager.default.createFile(atPath: dir.appendingPathComponent(name).path, contents: Data())
+        }
+
+        func has(_ offset: Int, _ action: RuleAction, _ suffix: String = "done") -> Bool {
+            let name = "\(day(offset))-\(LaunchdManager.label(for: rule, action: action)).\(suffix)"
+            return FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path)
+        }
+
+        mutating func recover(activity override: String? = nil, succeed: Bool = true) {
+            var captured: [[String]] = []
+            CatchUpRunner.recoverMissedClose(for: rule, now: now,
+                                             activity: override ?? activity,
+                                             runStateDirectory: dir) { args in
+                captured.append(args)
+                return ShellResult(status: succeed ? 0 : 1, output: "")
+            }
+            runs += captured
+        }
+    }
+
+    func testRecoveryClosesYesterdaysMissedCloseOnce() throws {
+        var f = try RecoveryFixture()
+        f.recover()
+        addTeardownBlock { [dir = f.dir] in try? FileManager.default.removeItem(at: dir) }
+        XCTAssertEqual(f.runs.count, 1)
+        XCTAssertTrue(f.runs[0].contains("--manual"))
+        XCTAssertTrue(f.has(-1, .close))
+        f.recover()
+        XCTAssertEqual(f.runs.count, 1, "a completed recovery must not run again")
+    }
+
+    func testRecoveryIgnoresSkipCalendars() throws {
+        var f = try RecoveryFixture()
+        f.recover()
+        addTeardownBlock { [dir = f.dir] in try? FileManager.default.removeItem(at: dir) }
+        XCTAssertFalse(f.runs[0].contains("--skip"))
+    }
+
+    func testRecoveryLeavesAppAloneOnceTodaysOpenHasRunOrIsRunning() throws {
+        var done = try RecoveryFixture()
+        done.mark(0, .open)
+        addTeardownBlock { [dir = done.dir] in try? FileManager.default.removeItem(at: dir) }
+        done.recover()
+        XCTAssertTrue(done.runs.isEmpty)
+
+        var running = try RecoveryFixture()
+        running.mark(0, .open, "done.lock")
+        addTeardownBlock { [dir = running.dir] in try? FileManager.default.removeItem(at: dir) }
+        running.recover()
+        XCTAssertTrue(running.runs.isEmpty)
+    }
+
+    func testRecoveryWaitsOutTheMinuteTheOpenJobIsStarting() throws {
+        var f = try RecoveryFixture(openTime: TimeOfDay(hour: 8, minute: 39))
+        f.recover()
+        addTeardownBlock { [dir = f.dir] in try? FileManager.default.removeItem(at: dir) }
+        XCTAssertTrue(f.runs.isEmpty)
+    }
+
+    func testRecoverySkipsRulesThatOpenAfterTheyClose() throws {
+        var f = try RecoveryFixture(openTime: TimeOfDay(hour: 20, minute: 0),
+                                    closeTime: TimeOfDay(hour: 7, minute: 0))
+        addTeardownBlock { [dir = f.dir] in try? FileManager.default.removeItem(at: dir) }
+        f.mark(-1, .open)
+        f.recover()
+        XCTAssertTrue(f.runs.isEmpty)
+    }
+
+    func testRecoveryNeedsRecentActivityForTheRule() throws {
+        var f = try RecoveryFixture()
+        f.recover(activity: "")
+        addTeardownBlock { [dir = f.dir] in try? FileManager.default.removeItem(at: dir) }
+        XCTAssertTrue(f.runs.isEmpty)
+        f.recover(activity: "2026-01-01 08:00:00\tProbe\topen\topened Probe\n")
+        XCTAssertTrue(f.runs.isEmpty, "activity older than two weeks is not evidence")
+    }
+
+    func testRecoveryGivesUpAfterBoundedAttempts() throws {
+        var f = try RecoveryFixture()
+        addTeardownBlock { [dir = f.dir] in try? FileManager.default.removeItem(at: dir) }
+        for _ in 0..<(CatchUpRunner.maxRecoveryAttempts + 3) { f.recover(succeed: false) }
+        XCTAssertEqual(f.runs.count, CatchUpRunner.maxRecoveryAttempts)
+        XCTAssertFalse(f.has(-1, .close))
+    }
 }
