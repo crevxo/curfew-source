@@ -27,7 +27,7 @@ func drawIcon(size: CGFloat) -> NSBitmapImageRep {
 
     let c = CGPoint(x: 512, y: 512), r: CGFloat = 250
     let face = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
-    let biteR: CGFloat = 215
+    let biteR: CGFloat = 224.4
     let bite = CGRect(x: 632 - biteR, y: 607 - biteR, width: biteR * 2, height: biteR * 2)
 
     // The crescent: the face minus the bite, kept inside the face.
@@ -39,17 +39,17 @@ func drawIcon(size: CGFloat) -> NSBitmapImageRep {
         ctx.restoreGState()
     }
     func hands() {
-        ctx.setLineWidth(44); ctx.setLineCap(.round)
-        ctx.move(to: CGPoint(x: 512, y: 682)); ctx.addLine(to: c)
-        ctx.addLine(to: CGPoint(x: 392, y: 442))
+        ctx.setLineWidth(41.8); ctx.setLineCap(.round)
+        ctx.move(to: CGPoint(x: 512, y: 670)); ctx.addLine(to: CGPoint(x: 512, y: 500))
+        ctx.addLine(to: CGPoint(x: 392, y: 430))
         ctx.setLineJoin(.round)
         ctx.strokePath()
     }
 
     ctx.setFillColor(white)
     moon()
-    ctx.addEllipse(in: face.insetBy(dx: 15, dy: 15))
-    ctx.setStrokeColor(white); ctx.setLineWidth(30); ctx.strokePath()
+    ctx.addEllipse(in: face.insetBy(dx: 14.25, dy: 14.25))
+    ctx.setStrokeColor(white); ctx.setLineWidth(28.5); ctx.strokePath()
 
     // Hands read white across the open face and cut out of the moon.
     ctx.setStrokeColor(white); hands()
