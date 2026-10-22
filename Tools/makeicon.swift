@@ -40,8 +40,8 @@ func drawIcon(size: CGFloat) -> NSBitmapImageRep {
     }
     func hands() {
         ctx.setLineWidth(44); ctx.setLineCap(.round)
-        ctx.move(to: CGPoint(x: 482, y: 662)); ctx.addLine(to: CGPoint(x: 482, y: 492))
-        ctx.addLine(to: CGPoint(x: 362, y: 422))
+        ctx.move(to: CGPoint(x: 512, y: 682)); ctx.addLine(to: c)
+        ctx.addLine(to: CGPoint(x: 392, y: 442))
         ctx.setLineJoin(.round)
         ctx.strokePath()
     }
