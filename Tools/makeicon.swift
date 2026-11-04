@@ -2,8 +2,7 @@ import AppKit
 
 // Draws the app icon at an arbitrary size. Run by build.sh to produce the iconset.
 //
-// A crescent moon inside a full clock ring, with the hands at eight o'clock:
-// the night and the moment the door locks, in one flat mark.
+// A crescent folded from three strips, gold through rose to violet, on a night plate.
 func drawIcon(size: CGFloat) -> NSBitmapImageRep {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil,
                                pixelsWide: Int(size), pixelsHigh: Int(size),
@@ -12,53 +11,86 @@ func drawIcon(size: CGFloat) -> NSBitmapImageRep {
                                bytesPerRow: 0, bitsPerPixel: 0)!
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    let ctx = NSGraphicsContext.current!.cgContext
-    ctx.setShouldAntialias(true)
-    // Laid out on Apple's 1024 grid, y up.
-    ctx.scaleBy(x: size / 1024, y: size / 1024)
-
-    let orange = CGColor(srgbRed: 0.82, green: 0.30, blue: 0.16, alpha: 1)
-    let white = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
-
-    ctx.addPath(CGPath(roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824),
-                       cornerWidth: 186, cornerHeight: 186, transform: nil))
-    ctx.setFillColor(orange)
-    ctx.fillPath()
-
-    let c = CGPoint(x: 512, y: 512), r: CGFloat = 250
-    let face = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
-    let biteR: CGFloat = 224.4
-    let bite = CGRect(x: 632 - biteR, y: 607 - biteR, width: biteR * 2, height: biteR * 2)
-
-    // The crescent: the face minus the bite, kept inside the face.
-    func moon() {
-        ctx.saveGState()
-        ctx.addEllipse(in: face); ctx.clip()
-        ctx.addEllipse(in: face); ctx.addEllipse(in: bite)
-        ctx.fillPath(using: .evenOdd)
-        ctx.restoreGState()
+    let c = NSGraphicsContext.current!.cgContext
+    // Laid out on Apple's 1024 grid, y up. Shadows ignore this transform, hence k.
+    c.scaleBy(x: size / 1024, y: size / 1024)
+    let k = size / 1024
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    func hex(_ h: UInt32, _ a: CGFloat = 1) -> CGColor {
+        CGColor(srgbRed: CGFloat((h >> 16) & 255) / 255, green: CGFloat((h >> 8) & 255) / 255,
+                blue: CGFloat(h & 255) / 255, alpha: a)
     }
-    func hands() {
-        ctx.setLineWidth(41.8); ctx.setLineCap(.round)
-        ctx.move(to: CGPoint(x: 512, y: 670)); ctx.addLine(to: CGPoint(x: 512, y: 500))
-        ctx.addLine(to: CGPoint(x: 392, y: 430))
-        ctx.setLineJoin(.round)
-        ctx.strokePath()
+    func ramp(_ a: UInt32, _ b: UInt32) -> CGGradient {
+        CGGradient(colorsSpace: space, colors: [hex(a), hex(b)] as CFArray, locations: [0, 1])!
     }
 
-    ctx.setFillColor(white)
-    moon()
-    ctx.addEllipse(in: face.insetBy(dx: 14.25, dy: 14.25))
-    ctx.setStrokeColor(white); ctx.setLineWidth(28.5); ctx.strokePath()
+    let plate = CGPath(roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824),
+                       cornerWidth: 186, cornerHeight: 186, transform: nil)
+    c.saveGState()
+    c.setShadow(offset: CGSize(width: 0, height: -12 * k), blur: 28 * k, color: hex(0, 0.35))
+    c.addPath(plate); c.setFillColor(hex(0x07081a)); c.fillPath()
+    c.restoreGState()
 
-    // Hands read white across the open face and cut out of the moon.
-    ctx.setStrokeColor(white); hands()
-    ctx.saveGState()
-    ctx.addEllipse(in: face); ctx.clip()
-    ctx.addEllipse(in: face); ctx.addEllipse(in: bite); ctx.clip(using: .evenOdd)
-    ctx.setStrokeColor(orange); hands()
-    ctx.restoreGState()
+    c.saveGState()
+    c.addPath(plate); c.clip()
+    c.drawLinearGradient(ramp(0x07081a, 0x1d2147), start: CGPoint(x: 0, y: 100),
+                         end: CGPoint(x: 0, y: 924), options: [])
 
+    let center = CGPoint(x: 545, y: 495), radius: CGFloat = 285
+    let face = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+    let biteCenter = CGPoint(x: center.x + 95, y: center.y + 72)
+    let bite = CGRect(x: biteCenter.x - 238, y: biteCenter.y - 238, width: 476, height: 476)
+
+    let glowCenter = CGPoint(x: center.x - 110, y: center.y - 70)
+    let glow = CGGradient(colorsSpace: space, colors: [hex(0xff5f7e, 0.55), hex(0xff5f7e, 0)] as CFArray,
+                          locations: [0, 1])!
+    c.drawRadialGradient(glow, startCenter: glowCenter, startRadius: 0,
+                         endCenter: glowCenter, endRadius: 430, options: [])
+
+    // Seams radiate from the bite's centre, so they cross the band square.
+    let bands: [(from: CGFloat, to: CGFloat, rampFrom: CGFloat, rampTo: CGFloat, a: UInt32, b: UInt32)] = [
+        (20, 190, 105, 190, 0xffe08a, 0xffa64d),
+        (172, 262, 172, 262, 0xff9a55, 0xff4f74),
+        (244, 410, 244, 330, 0xff4f74, 0x9a3fe0)
+    ]
+    func onBite(_ degrees: CGFloat, _ r: CGFloat) -> CGPoint {
+        let a = degrees * .pi / 180
+        return CGPoint(x: biteCenter.x + r * cos(a), y: biteCenter.y + r * sin(a))
+    }
+
+    c.saveGState()
+    c.setShadow(offset: CGSize(width: 0, height: -12 * k), blur: 26 * k, color: hex(0, 0.5))
+    c.beginTransparencyLayer(auxiliaryInfo: nil)
+    c.saveGState()
+    c.addEllipse(in: face); c.clip()
+    for band in bands {
+        let wedge = CGMutablePath()
+        wedge.move(to: biteCenter)
+        wedge.addLine(to: onBite(band.from, 900))
+        wedge.addArc(center: biteCenter, radius: 900, startAngle: band.from * .pi / 180,
+                     endAngle: band.to * .pi / 180, clockwise: false)
+        wedge.closeSubpath()
+
+        // Each strip casts onto the one before it, which is what makes it read as folded.
+        c.saveGState()
+        c.setShadow(offset: .zero, blur: 34 * k, color: hex(0, 0.7))
+        c.addPath(wedge); c.setFillColor(hex(band.a)); c.fillPath()
+        c.restoreGState()
+
+        c.saveGState()
+        c.addPath(wedge); c.clip()
+        c.drawLinearGradient(ramp(band.a, band.b), start: onBite(band.rampFrom, 300),
+                             end: onBite(band.rampTo, 300),
+                             options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        c.restoreGState()
+    }
+    c.restoreGState()
+    c.setBlendMode(.clear)
+    c.fillEllipse(in: bite)
+    c.endTransparencyLayer()
+    c.restoreGState()
+
+    c.restoreGState()
     NSGraphicsContext.restoreGraphicsState()
     return rep
 }
