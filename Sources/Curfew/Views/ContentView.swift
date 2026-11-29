@@ -120,7 +120,7 @@ struct ContentView: View {
             if !ruleStore.rules.isEmpty {
             Section("Apps") {
                 ForEach(ruleStore.rules) { rule in
-                    RuleRow(rule: rule) { ruleStore.setEnabled($0, for: rule) }
+                    RuleRow(rule: rule, isSelected: selection == .rule(rule.id)) { ruleStore.setEnabled($0, for: rule) }
                         .tag(SidebarSelection.rule(rule.id))
                         .contextMenu {
                             Button(rule.enabled ? "Pause" : "Resume") {
@@ -199,10 +199,8 @@ private struct DetailPane: View {
 
 private struct RuleRow: View {
     let rule: Rule
+    let isSelected: Bool
     let onSetEnabled: (Bool) -> Void
-
-    /// Increased on the selected row, which is filled with the accent colour.
-    @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
         HStack(spacing: 10) {
@@ -231,16 +229,45 @@ private struct RuleRow: View {
             } else {
                 Toggle(rule.enabled ? "Pause \(rule.displayName)" : "Resume \(rule.displayName)",
                        isOn: Binding(get: { rule.enabled }, set: onSetEnabled))
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
+                    .toggleStyle(SidebarSwitchStyle(onAccent: isSelected))
                     .labelsHidden()
-                    // An accent switch vanishes on the accent-filled selected row.
-                    // A translucent black track reads as a deeper shade of it.
-                    .tint(prominence == .increased ? Color.black.opacity(0.3) : nil)
                     .help(rule.enabled ? "Pause" : "Resume")
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// A small switch that stays readable on the accent-filled selected row, where
+/// the system switch (itself accent coloured) disappears. On that row the
+/// colours invert: a white track with an accent knob when on.
+private struct SidebarSwitchStyle: ToggleStyle {
+    let onAccent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let on = configuration.isOn
+        let track: Color = onAccent
+            ? (on ? .white : .white.opacity(0.25))
+            : (on ? .accentColor : Color(nsColor: .tertiaryLabelColor))
+        let knob: Color = onAccent && on ? .accentColor : .white
+
+        return Button {
+            withAnimation(.snappy(duration: 0.18)) { configuration.isOn.toggle() }
+        } label: {
+            Capsule()
+                .fill(track)
+                .frame(width: 28, height: 16)
+                .overlay(alignment: on ? .trailing : .leading) {
+                    Circle()
+                        .fill(knob)
+                        .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
+                        .padding(2)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+        }
     }
 }
 
