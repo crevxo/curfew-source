@@ -49,6 +49,8 @@ struct RuleEditorView: View {
         .onAppear { publish(); refreshAutomation() }
         .onChange(of: draft.bundleID) { _, _ in refreshAutomation() }
         .onChange(of: draft.closeMode) { _, _ in refreshAutomation() }
+        .onChange(of: draft.followsFocus) { _, _ in refreshAutomation() }
+        .onChange(of: draft.closesEnabled) { _, _ in refreshAutomation() }
         .onChange(of: draft) { _, _ in publish() }
         // Saving does not touch the draft, it moves the saved copy underneath it,
         // so the pending state has to be recalculated from that side too.
@@ -206,7 +208,7 @@ struct RuleEditorView: View {
                     Divider()
 
                     HStack(spacing: 10) {
-                        Text("In System Settings, add Curfew to your Focus under Focus Filters.")
+                        Text("In Focus settings, open your Focus, add Curfew under Focus Filters, and turn on Use Curfew.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -346,6 +348,12 @@ struct RuleEditorView: View {
                             }
                         }
                     }
+
+                    if (draft.skipCalendarIDs ?? Set(skipDayStore.calendars.map(\.id))).isEmpty {
+                        Label("Never pauses, holidays included", systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                    }
                 }
             }
         }
@@ -481,7 +489,8 @@ struct RuleEditorView: View {
     }
 
     private func refreshAutomation() {
-        guard draft.closesEnabled, draft.closeMode == .graceful, !draft.bundleID.isEmpty else { return }
+        guard draft.closesEnabled || draft.followsFocus,
+              draft.closeMode == .graceful, !draft.bundleID.isEmpty else { return }
         automation = AutomationPermission.status(forBundleID: draft.bundleID)
     }
 
@@ -553,7 +562,14 @@ private struct FocusSchedulePicker: View {
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(schedule.focusName).fontWeight(.medium)
+                                    HStack(spacing: 6) {
+                                        Text(schedule.focusName).fontWeight(.medium)
+                                        if !schedule.isEnabled {
+                                            Text("Schedule off")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
                                     Text(schedule.summary)
                                         .font(.callout)
                                         .foregroundStyle(.secondary)
@@ -631,7 +647,7 @@ private struct RowSwitchToggleStyle: ToggleStyle {
         HStack {
             configuration.label
             Spacer(minLength: 12)
-            Toggle("", isOn: configuration.$isOn)
+            Toggle(isOn: configuration.$isOn) { configuration.label }
                 .toggleStyle(.switch)
                 .labelsHidden()
         }

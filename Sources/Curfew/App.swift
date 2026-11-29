@@ -56,7 +56,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var editorSession: EditorSession?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        FocusRunner.launchDate = Date()
         // A normal dock app, not a menu bar extra.
         NSApp.setActivationPolicy(.regular)
         Paths.ensureDirectories()
@@ -75,6 +74,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        FocusRunner.hasBeenActivated = true
     }
 
     /// Closing the window quits. The schedules live in launchd, so there is no

@@ -7,6 +7,8 @@ struct FocusSchedule: Identifiable, Hashable {
     let start: TimeOfDay
     let end: TimeOfDay
     let weekdays: Set<Weekday>
+    /// False when the schedule exists but is switched off in Focus settings.
+    let isEnabled: Bool
 
     var summary: String {
         let days: String
@@ -22,9 +24,13 @@ struct FocusSchedule: Identifiable, Hashable {
 }
 
 /// Reads Focus schedules from the file macOS keeps them in. The file sits in a
-/// protected folder, so this only works once Curfew has Full Disk Access, and the
-/// format is Apple's own and undocumented: anything that does not look like a
-/// schedule is skipped rather than guessed at.
+/// protected folder, so this only works once Curfew has Full Disk Access.
+///
+/// The format is Apple's own and undocumented. The key names and value meanings
+/// below were confirmed against the system's DoNotDisturb framework (macOS 27):
+/// its own converters (DNDWeekdaysFromDay, DNDEnabledSettingToString) and the key
+/// strings its server writes. Anything that does not look like a schedule is
+/// skipped rather than guessed at.
 enum FocusSchedules {
 
     enum Failure: Error {
@@ -53,12 +59,20 @@ enum FocusSchedules {
             }
             return .failure(.noAccess)
         }
+        return parse(data)
+    }
+
+    static func parse(_ data: Data) -> Result<[FocusSchedule], Failure> {
         guard let json = try? JSONSerialization.jsonObject(with: data) else {
             return .failure(.unreadable)
         }
         var found: [FocusSchedule] = []
         collect(json, focusName: nil, into: &found)
-        return .success(found.sorted { $0.focusName.localizedCaseInsensitiveCompare($1.focusName) == .orderedAscending })
+        // Schedules that are switched on come first.
+        return .success(found.sorted {
+            if $0.isEnabled != $1.isEnabled { return $0.isEnabled }
+            return $0.focusName.localizedCaseInsensitiveCompare($1.focusName) == .orderedAscending
+        })
     }
 
     /// Walks the whole document. A Focus is any object with a `mode` holding a
@@ -89,19 +103,29 @@ enum FocusSchedules {
         let startMinute = int(dict["timePeriodStartTimeMinute"]) ?? 0
         let endMinute = int(dict["timePeriodEndTimeMinute"]) ?? 0
 
-        // A bitmask with Sunday as the lowest bit. 62 is Monday to Friday.
+        // Apple's weekday bitmask runs Monday (bit 0) to Saturday (bit 5), with
+        // Sunday last at bit 6. Monday to Friday is 31; every day is 127.
         var days: Set<Weekday> = []
         if let mask = int(dict["timePeriodWeekdays"]) {
-            for day in Weekday.allCases where mask & (1 << (day.rawValue - 1)) != 0 {
+            for day in Weekday.allCases where mask & (1 << bit(for: day)) != 0 {
                 days.insert(day)
             }
         }
         if days.isEmpty { days = Set(Weekday.allCases) }
 
+        // 2 is enabled, 1 is disabled, and 0 means the default, which for a
+        // schedule is disabled.
+        let enabled = int(dict["enabledSetting"]) == 2
+
         return FocusSchedule(focusName: focusName,
                              start: TimeOfDay(hour: startHour, minute: startMinute),
                              end: TimeOfDay(hour: endHour, minute: endMinute),
-                             weekdays: days)
+                             weekdays: days,
+                             isEnabled: enabled)
+    }
+
+    private static func bit(for day: Weekday) -> Int {
+        day == .sunday ? 6 : day.rawValue - 2
     }
 
     private static func int(_ value: Any?) -> Int? {

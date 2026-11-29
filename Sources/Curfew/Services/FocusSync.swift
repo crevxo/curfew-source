@@ -29,27 +29,29 @@ struct CurfewFocusFilter: SetFocusFilterIntent {
 @MainActor
 enum FocusRunner {
 
-    /// Set at launch. A Focus change can start Curfew just to run the filter, and
-    /// that copy should not stay open.
-    static var launchDate = Date.distantPast
+    /// Set the first time the app comes to the front. A Focus change can start
+    /// Curfew just to run the filter; that copy is never activated, and should
+    /// not stay open.
+    static var hasBeenActivated = false
 
     static func quitIfLaunchedForThis() {
-        guard !NSApp.isActive, Date().timeIntervalSince(launchDate) < 20 else { return }
+        guard !hasBeenActivated else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-            if !NSApp.isActive { NSApp.terminate(nil) }
+            if !hasBeenActivated { NSApp.terminate(nil) }
         }
     }
 
     /// Runs the open or close action of every enabled rule that follows Focus.
     /// Goes through the same wrapper script as the timed jobs, so skip days, the
     /// close mode and the activity log all behave the same way.
-    static func apply(focusOn: Bool) {
+    static func apply(focusOn: Bool) async {
         let rules = loadRules().filter { $0.enabled && $0.followsFocus && !$0.appPath.isEmpty }
         guard !rules.isEmpty else { return }
         Paths.ensureDirectories()
         try? WrapperScript.install()
         let skipDays = SkipDayStore()
 
+        var jobs: [[String]] = []
         for rule in rules {
             let action = rule.focusAction.action(focusOn: focusOn)
             var arguments = LaunchdManager.wrapperArguments(for: rule,
@@ -63,8 +65,14 @@ enum FocusRunner {
             if let index = arguments.firstIndex(of: "--rule"), index + 1 < arguments.count {
                 arguments[index + 1] = "\(rule.displayName) (Focus)"
             }
-            LaunchdManager.run("/bin/bash", arguments)
+            jobs.append(arguments)
         }
+
+        // A polite quit can take several seconds, so the scripts run off the main
+        // thread to keep an open Curfew window responsive.
+        await Task.detached(priority: .userInitiated) {
+            for arguments in jobs { LaunchdManager.run("/bin/bash", arguments) }
+        }.value
     }
 
     private static func loadRules() -> [Rule] {

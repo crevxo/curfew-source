@@ -222,4 +222,32 @@ final class CurfewTests: XCTestCase {
         XCTAssertEqual(f.runs.count, CatchUpRunner.maxRecoveryAttempts)
         XCTAssertFalse(f.has(-1, .close))
     }
+
+    /// Values confirmed against the system's DoNotDisturb framework: weekdays run
+    /// Monday (bit 0) to Sunday (bit 6), and enabledSetting 2 means on.
+    func testFocusScheduleDecoding() throws {
+        let json = """
+        {"data":[{"modeConfigurations":{
+          "school":{"mode":{"name":"School"},"triggers":{"triggers":[
+            {"enabledSetting":2,"timePeriodStartTimeHour":7,"timePeriodStartTimeMinute":30,
+             "timePeriodEndTimeHour":14,"timePeriodEndTimeMinute":45,"timePeriodWeekdays":31}]}},
+          "sleep":{"mode":{"name":"Sleep"},"triggers":{"triggers":[
+            {"enabledSetting":1,"timePeriodStartTimeHour":22,"timePeriodEndTimeHour":6,
+             "timePeriodWeekdays":64}]}}
+        }}]}
+        """
+        let schedules = try FocusSchedules.parse(Data(json.utf8)).get()
+        XCTAssertEqual(schedules.count, 2)
+
+        let school = try XCTUnwrap(schedules.first)
+        XCTAssertEqual(school.focusName, "School")
+        XCTAssertTrue(school.isEnabled)
+        XCTAssertEqual(school.weekdays, Weekday.workWeek)
+        XCTAssertEqual(school.start, TimeOfDay(hour: 7, minute: 30))
+        XCTAssertEqual(school.end, TimeOfDay(hour: 14, minute: 45))
+
+        let sleep = schedules[1]
+        XCTAssertFalse(sleep.isEnabled)
+        XCTAssertEqual(sleep.weekdays, [.sunday])
+    }
 }
