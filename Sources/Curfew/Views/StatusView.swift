@@ -67,7 +67,8 @@ struct StatusView: View {
         // for one that is running — anything else is reported as no gap rather than
         // as a scary warning the user cannot act on.
         permissionGaps = ruleStore.rules
-            .filter { $0.isSchedulable && $0.closesEnabled && $0.closeMode == .graceful && !$0.bundleID.isEmpty }
+            .filter { $0.enabled && !$0.appPath.isEmpty && ($0.isSchedulable && $0.closesEnabled || $0.followsFocus)
+                && $0.closeMode == .graceful && !$0.bundleID.isEmpty }
             .filter { AutomationPermission.status(forBundleID: $0.bundleID) == .denied }
             .map(\.displayName)
 
