@@ -4,10 +4,9 @@
 
 A small macOS app that opens and closes other apps at times you choose.
 
-It is a **setup tool, not a background app**. You open it when you want to change
-something, then quit it. The schedules keep running because they are handed to
-macOS itself (launchd), not kept alive by this app. Nothing of ours runs when the
-window is closed.
+It is a **setup tool**. You open it when you want to change something, then quit
+it. The schedules keep running because they are handed to macOS itself
+(launchd).
 
 ## Using it
 
@@ -34,8 +33,7 @@ at the bottom. Those are read by looking at the page rather than at its text: th
 app finds the colour swatches, reads the caption next to each one, then reads the
 colour behind every date. Days that mean a closure -- holidays, breaks, staff-only
 days -- are ticked for you, and days that are still normal school days, like an
-early release or the end of a quarter, are left unticked. Nothing is saved until
-you confirm.
+early release or the end of a quarter, are left unticked.
 
 **Today** -- shows whether rules will run today, what is scheduled next, whether
 macOS has actually accepted every schedule, and a log of what really happened.
@@ -48,15 +46,13 @@ short wake check catches the action after macOS wakes. Left alone, an 8:00 AM
 Each rule has a switch (on by default) that drops an action that is more than a
 set amount late.
 
-**Permission.** Curfew needs one, and only for closing an app the polite way --
-the Command-Q route, which macOS calls Automation. Opening apps, force quitting,
-Dock removal and the schedules themselves need nothing.
+**Permission.** Curfew needs one, for closing an app the polite way -- the
+Command-Q route, which macOS calls Automation.
 
 The app shows the real state under an app set to "Quit normally", with an Allow
 button that raises the system prompt. macOS can only answer while the target app is
-running, so if it is closed the app says so rather than guessing. Without the
-permission nothing breaks: Curfew still shuts the app down cleanly, it just cannot
-use the polite route. Apps set to "Force quit" never need it.
+running, so if it is closed the app says so. Without the permission, Curfew
+still closes the app, just not through Command-Q.
 
 ## Where things live
 
