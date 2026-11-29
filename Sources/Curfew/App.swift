@@ -16,7 +16,7 @@ struct CurfewApp: App {
                 .environmentObject(skipDayStore)
                 .environmentObject(catalog)
                 .environmentObject(editorSession)
-                .frame(minWidth: 900, minHeight: 560)
+                .frame(minWidth: 860, minHeight: 600)
                 .onAppear {
                     delegate.editorSession = editorSession
                     // Rules are written to launchd with the skip files they follow,
@@ -33,10 +33,14 @@ struct CurfewApp: App {
                     ruleStore.resyncAll()
                 }
         }
-        .windowToolbarStyle(.unified)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .newItem) { }
             CommandGroup(after: .appInfo) {
+                Button("Rebuild All Schedules") {
+                    ruleStore.resyncAll()
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
                 Button("Open the Schedule Manager Folder") {
                     NSWorkspace.shared.open(Paths.supportDirectory)
                 }
@@ -52,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var editorSession: EditorSession?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        FocusRunner.launchDate = Date()
         // A normal dock app, not a menu bar extra.
         NSApp.setActivationPolicy(.regular)
         Paths.ensureDirectories()

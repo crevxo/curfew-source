@@ -17,13 +17,13 @@ struct ContentView: View {
     @State private var confirmingDelete: Rule?
     @State private var addingApp = false
     @State private var pendingAction: (() -> Void)?
-    @State private var resyncSpin: Double = 0
-    @State private var justResynced = false
 
     var body: some View {
-        NavigationSplitView {
+        // The sidebar is the app's only navigation, so it cannot be hidden.
+        NavigationSplitView(columnVisibility: .constant(.all)) {
             sidebar
                 .navigationSplitViewColumnWidth(min: 260, ideal: 290, max: 360)
+                .toolbar(removing: .sidebarToggle)
         } detail: {
             // The enclosing VStack is load-bearing, however odd that looks. Handed a
             // view that swaps its whole content, NavigationSplitView's detail column
@@ -33,7 +33,8 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 DetailPane(selection: selection,
                            rules: ruleStore.rules,
-                           onDelete: { confirmingDelete = $0 })
+                           onDelete: { confirmingDelete = $0 },
+                           onAddApp: { guarded { addingApp = true } })
             }
         }
         .onAppear { catalog.loadIfNeeded() }
@@ -95,18 +96,6 @@ struct ContentView: View {
         pendingAction = nil
     }
 
-    /// Rebuilding is usually instant, which reads as nothing having happened. The
-    /// spin and the brief label are there purely so the click feels answered.
-    private func resync() {
-        withAnimation(.easeInOut(duration: 0.6)) { resyncSpin += 360 }
-        ruleStore.resyncAll()
-        withAnimation(.easeIn(duration: 0.15)) { justResynced = true }
-        Task {
-            try? await Task.sleep(for: .seconds(1.6))
-            withAnimation(.easeOut(duration: 0.4)) { justResynced = false }
-        }
-    }
-
     // MARK: - Sidebar
 
     private var sidebar: some View {
@@ -123,20 +112,15 @@ struct ContentView: View {
             Section {
                 Label("Today", systemImage: "sun.max")
                     .tag(SidebarSelection.status)
-                Label("Skip Days", systemImage: "calendar")
+                Label("Skip Days", systemImage: "beach.umbrella")
                     .badge(skipDayStore.totalCount)
                     .tag(SidebarSelection.calendar)
             }
 
+            if !ruleStore.rules.isEmpty {
             Section("Apps") {
-                if ruleStore.rules.isEmpty {
-                    Text("No apps yet")
-                        .foregroundStyle(.secondary)
-                        .font(.callout)
-                        .padding(.vertical, 4)
-                }
                 ForEach(ruleStore.rules) { rule in
-                    RuleRow(rule: rule)
+                    RuleRow(rule: rule) { ruleStore.setEnabled($0, for: rule) }
                         .tag(SidebarSelection.rule(rule.id))
                         .contextMenu {
                             Button(rule.enabled ? "Pause" : "Resume") {
@@ -146,6 +130,7 @@ struct ContentView: View {
                             Button("Remove…", role: .destructive) { confirmingDelete = rule }
                         }
                 }
+            }
             }
         }
         .listStyle(.sidebar)
@@ -167,36 +152,15 @@ struct ContentView: View {
             }
             .environmentObject(catalog)
         }
-        .safeAreaInset(edge: .bottom) {
-            HStack {
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
                 Button {
                     guarded { addingApp = true }
                 } label: {
                     Label("Add App", systemImage: "plus")
                 }
-                .buttonStyle(PressableButtonStyle())
-
-                Spacer()
-
-                if justResynced {
-                    Text("Rebuilt")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .transition(.opacity)
-                }
-
-                Button {
-                    resync()
-                } label: {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .rotationEffect(.degrees(resyncSpin))
-                }
-                .buttonStyle(PressableButtonStyle())
-                .help("Rebuild all schedules")
+                .help("Put another app on a schedule")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.bar)
         }
     }
 
@@ -214,11 +178,12 @@ private struct DetailPane: View {
     let selection: SidebarSelection?
     let rules: [Rule]
     let onDelete: (Rule) -> Void
+    let onAddApp: () -> Void
 
     var body: some View {
         switch selection {
         case .status, .none:
-            StatusView()
+            StatusView(onAddApp: onAddApp)
         case .calendar:
             SkipDaysView()
         case .rule(let id):
@@ -234,46 +199,48 @@ private struct DetailPane: View {
 
 private struct RuleRow: View {
     let rule: Rule
+    let onSetEnabled: (Bool) -> Void
+
+    /// Increased on the selected row, which is filled with the accent colour.
+    @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
         HStack(spacing: 10) {
-            AppIcon(path: rule.appPath, size: 26)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(rule.displayName)
-                    .fontWeight(.medium)
-                    .lineLimit(1)
-                Text(rule.appPath.isEmpty
-                     ? "No app chosen yet"
-                     : "\(rule.timeSummary) · \(rule.weekdaySummary)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            HStack(spacing: 10) {
+                AppIcon(path: rule.appPath, size: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(rule.displayName)
+                        .fontWeight(.medium)
+                        .lineLimit(1)
+                    Text(rule.appPath.isEmpty
+                         ? "No app chosen yet"
+                         : "\(rule.timeSummary) · \(rule.weekdaySummary)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
+            .opacity(rule.enabled ? 1 : 0.5)
+
             Spacer(minLength: 0)
+
             if rule.appPath.isEmpty {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                     .help("No app chosen")
-            } else if !rule.enabled {
-                Image(systemName: "pause.circle.fill")
-                    .foregroundStyle(.secondary)
-                    .help("Paused")
+            } else {
+                Toggle(rule.enabled ? "Pause \(rule.displayName)" : "Resume \(rule.displayName)",
+                       isOn: Binding(get: { rule.enabled }, set: onSetEnabled))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .labelsHidden()
+                    // An accent switch vanishes on the accent-filled selected row.
+                    // A translucent black track reads as a deeper shade of it.
+                    .tint(prominence == .increased ? Color.black.opacity(0.3) : nil)
+                    .help(rule.enabled ? "Pause" : "Resume")
             }
         }
-        .padding(.vertical, 3)
-        .opacity(rule.enabled ? 1 : 0.55)
-    }
-}
-
-/// Dims and shrinks slightly while held, so a click registers as a press rather
-/// than as nothing happening.
-struct PressableButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .contentShape(Rectangle())
-            .scaleEffect(configuration.isPressed ? 0.90 : 1)
-            .opacity(configuration.isPressed ? 0.55 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        .padding(.vertical, 4)
     }
 }
 
