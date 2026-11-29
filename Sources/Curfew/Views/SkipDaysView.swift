@@ -83,47 +83,34 @@ struct SkipDaysView: View {
     // MARK: - Overview
 
     private var overview: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Skip Days")
-                        .font(.system(size: 26, weight: .semibold))
-                    Text("Days when apps are left alone. Each app picks the calendars it follows.")
+        Screen(title: "Skip Days", tint: .indigo) {
+            HStack(spacing: 12) {
+                Button {
+                    pickFile(replacing: nil)
+                } label: {
+                    Label("Import Calendar…", systemImage: "square.and.arrow.down")
+                        .padding(.horizontal, 4)
+                }
+                .glassButton(prominent: true)
+                .controlSize(.large)
+
+                Text(".ics or .pdf")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .help("Colour-coded wall-chart PDFs are read too: each day's meaning comes from its colour and the key at the bottom. Days off are picked out for you to confirm.")
+            }
+
+            if skipDayStore.calendars.isEmpty {
+                Card("No calendars yet", systemImage: "calendar") {
+                    Text("Import one to get started.")
                         .foregroundStyle(.secondary)
                 }
-
-                Card("Import") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Button {
-                            pickFile(replacing: nil)
-                        } label: {
-                            Label("Choose a calendar file…", systemImage: "square.and.arrow.down")
-                        }
-                        .controlSize(.large)
-
-                        Text("Supports .ics and .pdf calendars.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .help("Colour-coded wall-chart PDFs are read too: each day's meaning comes from its colour and the key at the bottom. Days off are picked out for you to confirm.")
-                    }
-                }
-
-                if skipDayStore.calendars.isEmpty {
-                    Card("Calendars") {
-                        Text("No calendars yet.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    ForEach(skipDayStore.calendars) { calendar in
-                        calendarCard(calendar)
-                    }
+            } else {
+                ForEach(skipDayStore.calendars) { calendar in
+                    calendarCard(calendar)
                 }
             }
-            .padding(26)
-            .frame(maxWidth: 640, alignment: .leading)
         }
-        .frame(maxWidth: .infinity)
     }
 
     private func calendarCard(_ calendar: SkipCalendar) -> some View {
@@ -275,12 +262,14 @@ private struct ReviewList: View {
                 Spacer()
                 Button("Cancel", action: onCancel)
                     .keyboardShortcut(.cancelAction)
+                    .glassButton()
                 Button(session.replacing == nil ? "Create calendar" : "Replace calendar") {
                     var updated = session
                     updated.candidates = candidates
                     onSave(updated, name)
                 }
                 .keyboardShortcut(.defaultAction)
+                .glassButton(prominent: true)
                 .disabled(selectedCount == 0 || name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .padding(16)
@@ -309,6 +298,7 @@ private struct ReviewList: View {
 /// picking a date in one moved it in all of them.
 private struct CalendarCard: View {
     @EnvironmentObject private var skipDayStore: SkipDayStore
+    @EnvironmentObject private var ruleStore: RuleStore
 
     let calendar: SkipCalendar
     let isExpanded: Bool
@@ -320,6 +310,7 @@ private struct CalendarCard: View {
     /// keystroke rebuilt every launchd job once per character typed.
     @State private var draftName: String
     @State private var manualDate = Date()
+    @State private var choosingApps = false
 
     init(calendar: SkipCalendar,
          isExpanded: Bool,
@@ -341,46 +332,58 @@ private struct CalendarCard: View {
     }()
 
     var body: some View {
-        Card(calendar.name) {
+        Card {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 26) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(calendar.dates.count)").font(.system(size: 28, weight: .semibold))
-                        Text(calendar.dates.count == 1 ? "day" : "days")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Divider().frame(height: 34)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Covers").font(.caption).foregroundStyle(.secondary)
-                        Text(calendar.coverage).font(.body.weight(.medium))
-                        if let from = calendar.importedFrom {
-                            Text("from \(from)")
-                                .font(.caption).foregroundStyle(.tertiary)
-                                .lineLimit(1).truncationMode(.middle)
-                        }
-                    }
-                    Spacer()
-                }
-
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "calendar")
+                        .font(.headline)
+                        .foregroundStyle(.tint)
+                        .frame(width: 20)
                     TextField("Name", text: $draftName)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 180)
+                        .textFieldStyle(.plain)
+                        .font(.headline)
                         .onSubmit { commitName() }
                         .onChange(of: calendar.name) { _, latest in draftName = latest }
 
-                    Button("Replace…", action: onReplace)
-                    Button(isExpanded ? "Hide days" : "Show days", action: onToggleExpanded)
-                    Spacer()
-                    Button("Delete", role: .destructive, action: onDelete)
+                    Menu {
+                        Button("Replace from File…", action: onReplace)
+                        Divider()
+                        Button("Delete Calendar…", role: .destructive, action: onDelete)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("More")
+                }
+
+                HStack(spacing: 6) {
+                    Text("\(calendar.dates.count) \(calendar.dates.count == 1 ? "day" : "days")")
+                        .fontWeight(.medium)
+                    Text("·").foregroundStyle(.tertiary)
+                    Text(calendar.coverage)
+                        .foregroundStyle(.secondary)
+                    if let from = calendar.importedFrom {
+                        Text("·").foregroundStyle(.tertiary)
+                        Text(from)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
                 }
                 .font(.callout)
 
                 HStack(spacing: 10) {
-                    DatePicker("", selection: $manualDate, displayedComponents: .date)
-                        .labelsHidden()
-                    Button("Add") { skipDayStore.addDates([manualDate], to: calendar.id) }
+                    Button(isExpanded ? "Hide Days" : "Show Days", action: onToggleExpanded)
+                        .glassButton()
+                    Button(appsLabel) { choosingApps = true }
+                        .glassButton()
+                        .popover(isPresented: $choosingApps, arrowEdge: .bottom) { appChooser }
                     Spacer()
+                    DatePicker("Add a day", selection: $manualDate, displayedComponents: .date)
+                        .fixedSize()
+                    Button("Add") { skipDayStore.addDates([manualDate], to: calendar.id) }
+                        .glassButton()
                 }
                 .font(.callout)
 
@@ -400,15 +403,71 @@ private struct CalendarCard: View {
                                 .buttonStyle(.plain)
                                 .help("Remove this day")
                             }
-                            .padding(.vertical, 5)
+                            .padding(.vertical, 6)
+                        }
+                    }
+                }
+            }
+            .animation(.snappy, value: isExpanded)
+        }
+        // Commit whatever is in the field when the card goes away, so a rename
+        // typed but never submitted is not silently lost.
+        .onDisappear { commitName() }
+    }
+
+    // MARK: - Apps
+
+    /// Whether a rule pauses on this calendar. `nil` on the rule means it follows
+    /// every calendar, this one included.
+    private func follows(_ rule: Rule) -> Bool {
+        rule.skipCalendarIDs?.contains(calendar.id) ?? true
+    }
+
+    private func set(_ on: Bool, for rule: Rule) {
+        guard follows(rule) != on else { return }
+        var updated = rule
+        var ids = rule.skipCalendarIDs ?? Set(skipDayStore.calendars.map(\.id))
+        if on { ids.insert(calendar.id) } else { ids.remove(calendar.id) }
+        updated.skipCalendarIDs = ids
+        ruleStore.update(updated, previous: rule)
+    }
+
+    private var appsLabel: String {
+        let rules = ruleStore.rules
+        let count = rules.filter(follows).count
+        if rules.isEmpty || count == 0 { return "Apply to…" }
+        if count == rules.count { return "Applies to all apps" }
+        return "Applies to \(count) of \(rules.count) apps"
+    }
+
+    private var appChooser: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Apply to")
+                .font(.headline)
+            if ruleStore.rules.isEmpty {
+                Text("No apps yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Toggle("All apps", isOn: Binding(
+                    get: { ruleStore.rules.allSatisfy(follows) },
+                    set: { on in for rule in ruleStore.rules { set(on, for: rule) } }
+                ))
+                .fontWeight(.medium)
+                Divider()
+                ForEach(ruleStore.rules) { rule in
+                    Toggle(isOn: Binding(get: { follows(rule) },
+                                         set: { set($0, for: rule) })) {
+                        HStack(spacing: 8) {
+                            AppIcon(path: rule.appPath, size: 18)
+                            Text(rule.displayName)
                         }
                     }
                 }
             }
         }
-        // Commit whatever is in the field when the card goes away, so a rename
-        // typed but never submitted is not silently lost.
-        .onDisappear { commitName() }
+        .toggleStyle(.checkbox)
+        .padding(16)
+        .frame(minWidth: 220, alignment: .leading)
     }
 
     private func commitName() {

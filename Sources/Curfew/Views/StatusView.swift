@@ -5,6 +5,9 @@ struct StatusView: View {
     @EnvironmentObject private var ruleStore: RuleStore
     @EnvironmentObject private var skipDayStore: SkipDayStore
 
+    /// Opens the app picker. Owned by the sidebar, which presents the sheet.
+    var onAddApp: () -> Void = {}
+
     @State private var activity: [String] = []
     @State private var now = Date()
     @State private var expectedCount = 0
@@ -12,12 +15,14 @@ struct StatusView: View {
     @State private var recoveryMissing = false
     @State private var healthCheck: Task<Void, Never>?
     @State private var permissionGaps: [String] = []
+    @State private var showAllActivity = false
 
     private let tick = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
     /// Calendars that mark today as a day off.
     private var offToday: [SkipCalendar] { skipDayStore.calendarsMarking(now) }
     private var anyOffToday: Bool { !offToday.isEmpty }
+    private var healthy: Bool { missingCount == 0 && !recoveryMissing }
 
     private var upcoming: [UpcomingAction] {
         Scheduling.upcoming(rules: ruleStore.rules,
@@ -26,18 +31,17 @@ struct StatusView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                todayBanner
-                nextActions
-                if !ruleStore.rules.isEmpty { healthCard }
+        Screen(title: "Today",
+               subtitle: Self.dateFormatter.string(from: now),
+               tint: anyOffToday ? .indigo : .accentColor) {
+            if ruleStore.rules.isEmpty {
+                welcome
+            } else {
+                todayCard
                 if !permissionGaps.isEmpty { permissionCard }
-                activityCard
             }
-            .padding(26)
-            .frame(maxWidth: 640, alignment: .leading)
+            activityCard
         }
-        .frame(maxWidth: .infinity)
         .onAppear { refresh() }
         .onReceive(tick) { _ in refresh() }
         // A rule being saved, removed or re-synced changes what launchd holds, so
@@ -59,9 +63,6 @@ struct StatusView: View {
             if rule.closesEnabled { labels.append(LaunchdManager.label(for: rule, action: .close)) }
             return labels
         }
-        // One check at a time: refreshes overlap (timer, rule change, appearing),
-        // and without this an older slower answer can land after a newer one and
-        // leave the card reporting a state that is no longer true.
         // Only apps set to quit politely need Automation, and macOS can only answer
         // for one that is running — anything else is reported as no gap rather than
         // as a scary warning the user cannot act on.
@@ -70,6 +71,9 @@ struct StatusView: View {
             .filter { AutomationPermission.status(forBundleID: $0.bundleID) == .denied }
             .map(\.displayName)
 
+        // One check at a time: refreshes overlap (timer, rule change, appearing),
+        // and without this an older slower answer can land after a newer one and
+        // leave the card reporting a state that is no longer true.
         healthCheck?.cancel()
         healthCheck = Task.detached(priority: .utility) {
             let missing = wanted.filter { !LaunchdManager.isLoaded(label: $0) }.count
@@ -84,32 +88,52 @@ struct StatusView: View {
         }
     }
 
+    // MARK: - Welcome
+
+    private var welcome: some View {
+        Card("No apps yet", systemImage: "moon.stars") {
+            Button {
+                onAddApp()
+            } label: {
+                Label("Add App", systemImage: "plus")
+            }
+            .glassButton(prominent: true)
+        }
+    }
+
     // MARK: - Today
 
-    private var todayBanner: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(Self.dateFormatter.string(from: now))
-                .font(.system(size: 26, weight: .semibold))
+    /// One card that answers "is everything going to happen today?": whether
+    /// today is a skip day, and whether macOS actually holds the schedules.
+    private var todayCard: some View {
+        Card(anyOffToday
+             ? "Day off for \(offToday.map(\.name).joined(separator: ", "))"
+             : (runsToday ? "Coming up today" : "Nothing scheduled today"),
+             systemImage: anyOffToday ? "moon.zzz" : "clock",
+             tint: anyOffToday ? .indigo : (healthy ? nil : .orange)) {
+            VStack(alignment: .leading, spacing: 14) {
+                if anyOffToday { Text(reason).foregroundStyle(.secondary) }
+                upcomingList
 
-            HStack(spacing: 12) {
-                Image(systemName: anyOffToday ? "moon.zzz.fill" : "clock.badge.checkmark.fill")
-                    .font(.system(size: 26))
-                    .foregroundStyle(anyOffToday ? Color.secondary : Color.accentColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(anyOffToday ? "A skip day for \(offToday.map(\.name).joined(separator: ", "))" : "Schedules run today")
-                        .font(.title3.weight(.semibold))
-                    Text(reason)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                if !healthy {
+                    Divider()
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(recoveryMissing
+                             ? "Wake recovery isn't loaded."
+                             : "\(missingCount) of \(expectedCount) schedules aren't loaded.")
+                            .font(.callout)
+                        Spacer(minLength: 8)
+                        Button("Fix") {
+                            ruleStore.resyncAll()
+                            refresh()
+                        }
+                        .glassButton(prominent: true)
+                        .tint(.orange)
+                    }
                 }
-                Spacer()
             }
-            .padding(16)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(anyOffToday ? Color(nsColor: .controlBackgroundColor)
-                                      : Color.accentColor.opacity(0.10))
-            )
         }
     }
 
@@ -118,69 +142,36 @@ struct StatusView: View {
             let paused = ruleStore.rules
                 .filter { $0.isSchedulable && skipDayStore.isSkipDay(now, for: $0) }
                 .map(\.displayName)
-            if paused.isEmpty { return "No app follows it." }
-            return "Paused: \(paused.joined(separator: ", "))"
+            if paused.isEmpty { return "No app uses this calendar." }
+            return "Skipped: \(paused.joined(separator: ", "))"
         }
-        return skipDayStore.calendars.isEmpty ? "No skip days set." : "Everything runs as scheduled."
+        return ""
+    }
+
+    private var runsToday: Bool {
+        upcoming.contains { Calendar.current.isDate($0.date, inSameDayAs: now) }
     }
 
     // MARK: - Next up
 
-    private var nextActions: some View {
-        Card("Coming up") {
-            if ruleStore.rules.isEmpty {
-                emptyLine("No apps yet.")
-            } else if upcoming.isEmpty {
-                emptyLine("Nothing scheduled.")
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(upcoming.enumerated()), id: \.element.id) { index, item in
-                        if index > 0 { Divider().padding(.vertical, 8) }
-                        HStack(spacing: 12) {
-                            AppIcon(path: item.rule.appPath, size: 28)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(item.verb) \(item.rule.appName.isEmpty ? item.rule.displayName : item.rule.appName)")
-                                    .fontWeight(.medium)
-                                Text(item.rule.displayName)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text(item.relativeDescription)
-                                .font(.callout)
-                                .foregroundStyle(index == 0 ? .primary : .secondary)
-                        }
+    @ViewBuilder
+    private var upcomingList: some View {
+        if upcoming.isEmpty {
+            emptyLine("Nothing scheduled.")
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(upcoming.enumerated()), id: \.element.id) { index, item in
+                    if index > 0 { Divider().padding(.vertical, 10) }
+                    HStack(spacing: 10) {
+                        AppIcon(path: item.rule.appPath, size: 28)
+                        Text("\(item.verb) \(item.rule.appName.isEmpty ? item.rule.displayName : item.rule.appName)")
+                            .fontWeight(index == 0 ? .semibold : .regular)
+                        Spacer()
+                        Text(item.relativeDescription)
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(index == 0 ? .primary : .secondary)
                     }
                 }
-            }
-        }
-    }
-
-    // MARK: - Health
-
-    /// A plain-language check that what the app thinks is scheduled is what
-    /// launchd actually has loaded.
-    private var healthCard: some View {
-        Card("Status") {
-            HStack(spacing: 12) {
-                Image(systemName: missingCount == 0 && !recoveryMissing
-                      ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(missingCount == 0 && !recoveryMissing ? .green : .orange)
-                    .font(.title3)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(recoveryMissing
-                         ? "Wake recovery is not loaded"
-                         : missingCount == 0
-                         ? "\(expectedCount) scheduled \(expectedCount == 1 ? "action" : "actions") handed to macOS"
-                         : "\(missingCount) of \(expectedCount) scheduled actions are not loaded")
-                        .fontWeight(.medium)
-                    Text(missingCount == 0 && !recoveryMissing
-                         ? "Runs with the app closed."
-                         : "Try the refresh button in the sidebar.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
             }
         }
     }
@@ -188,43 +179,41 @@ struct StatusView: View {
     /// Only shown when something actually needs attention. Apps set to force quit
     /// need no permission, so they never appear here.
     private var permissionCard: some View {
-        Card("Permission") {
-            HStack(spacing: 12) {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .foregroundStyle(.orange)
-                    .font(.title3)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Cannot quit \(permissionGaps.joined(separator: ", ")) politely")
-                        .fontWeight(.medium)
-                    Text("Open the app in the sidebar to allow it. Until then it is closed cleanly by another route.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
+        Card("Needs permission to quit \(permissionGaps.joined(separator: ", "))",
+             systemImage: "hand.raised",
+             tint: .orange) {
+            Text("Select it in the sidebar and click Allow.")
+                .foregroundStyle(.secondary)
         }
     }
 
     // MARK: - Activity
 
     private var activityCard: some View {
-        Card("Recent activity") {
+        let limit = showAllActivity ? 15 : 4
+        return Card("Recent activity", systemImage: "list.bullet") {
             if activity.isEmpty {
                 emptyLine("Nothing has run yet.")
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(activity.prefix(12).enumerated()), id: \.offset) { index, line in
-                        if index > 0 { Divider().padding(.vertical, 6) }
+                    ForEach(Array(activity.prefix(limit).enumerated()), id: \.offset) { index, line in
+                        if index > 0 { Divider().padding(.vertical, 8) }
                         ActivityLine(raw: line)
                     }
-                    if activity.count > 12 {
-                        Divider().padding(.vertical, 8)
+                    HStack {
+                        if activity.count > 4 {
+                            Button(showAllActivity ? "Show less" : "Show more") {
+                                withAnimation(.snappy) { showAllActivity.toggle() }
+                            }
+                        }
+                        Spacer()
                         Button("Open Full Log") {
                             NSWorkspace.shared.open(Paths.activityLog)
                         }
-                        .buttonStyle(.link)
-                        .font(.callout)
                     }
+                    .buttonStyle(.link)
+                    .font(.callout)
+                    .padding(.top, 12)
                 }
             }
         }
@@ -232,7 +221,6 @@ struct StatusView: View {
 
     private func emptyLine(_ text: String) -> some View {
         Text(text)
-            .font(.callout)
             .foregroundStyle(.secondary)
     }
 

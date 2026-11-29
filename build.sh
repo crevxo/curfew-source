@@ -17,11 +17,46 @@ INSTALLED="$INSTALL_DIR/$APP_NAME.app"
 trap 'rm -rf "$STAGE"' EXIT
 
 echo "→ compiling"
-swift build -c release
+# The const-value flags let Apple's App Intents tool find the Focus Filter. Without
+# its metadata in the bundle, macOS never offers Curfew under Focus Filters.
+PROTOCOLS="$STAGE/protocols.json"
+echo '["AppIntent","EntityQuery","AppEntity","TransientEntity","AppEnum","AppShortcutProviding","AppShortcutsProvider","AnyResolverProviding","AppIntentsPackage","DynamicOptionsProvider","SetFocusFilterIntent"]' > "$PROTOCOLS"
+swift build -c release \
+  -Xswiftc -emit-const-values \
+  -Xswiftc -Xfrontend -Xswiftc -const-gather-protocols-file \
+  -Xswiftc -Xfrontend -Xswiftc "$PROTOCOLS"
+BIN_DIR="$(swift build -c release --show-bin-path)"
 
 echo "→ assembling bundle"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp ".build/release/Curfew" "$APP/Contents/MacOS/Curfew"
+cp "$BIN_DIR/Curfew" "$APP/Contents/MacOS/Curfew"
+# SwiftPM records the deployment target as the SDK version. macOS reads that as
+# "built for macOS 14" and draws the old window chrome, so record the real SDK.
+vtool -set-build-version macos 14.0 "$(xcrun --sdk macosx --show-sdk-version)" -replace \
+  -output "$APP/Contents/MacOS/Curfew" "$APP/Contents/MacOS/Curfew"
+
+echo "→ extracting App Intents metadata"
+find "$ROOT/.build" -name '*.swiftconstvalues' -path '*elease*' > "$STAGE/constvalues.txt"
+find "$ROOT/Sources/Curfew" -name '*.swift' > "$STAGE/sources.txt"
+if [ ! -s "$STAGE/constvalues.txt" ]; then
+  echo "  no const values were produced; the Focus Filter will not register" >&2
+  exit 1
+fi
+xcrun appintentsmetadataprocessor \
+  --output "$APP/Contents/Resources" \
+  --toolchain-dir "$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain" \
+  --module-name Curfew \
+  --sdk-root "$(xcrun --sdk macosx --show-sdk-path)" \
+  --xcode-version "$(xcodebuild -version | awk '/Build version/ {print $3}')" \
+  --platform-family macOS \
+  --deployment-target 14.0 \
+  --target-triple "$(uname -m)-apple-macos14.0" \
+  --source-file-list "$STAGE/sources.txt" \
+  --swift-const-vals-list "$STAGE/constvalues.txt" \
+  --binary-file "$APP/Contents/MacOS/Curfew" \
+  --no-app-shortcuts-localization \
+  --deployment-aware-processing >/dev/null 2>&1
+[ -d "$APP/Contents/Resources/Metadata.appintents" ] || { echo "  App Intents metadata missing" >&2; exit 1; }
 
 echo "→ drawing icon"
 ICONSET="$(mktemp -d)/AppIcon.iconset"

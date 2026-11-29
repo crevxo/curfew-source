@@ -45,6 +45,7 @@ struct AppPickerView: View {
 
             HStack {
                 Button("Rescan") { catalog.reload() }
+                    .buttonStyle(.link)
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -52,6 +53,7 @@ struct AppPickerView: View {
                     if let app = results.first(where: { $0.id == selection }) { choose(app) }
                 }
                 .keyboardShortcut(.defaultAction)
+                .glassButton(prominent: true)
                 .disabled(selection == nil)
             }
             .padding(12)

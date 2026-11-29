@@ -36,6 +36,29 @@ struct TimeOfDay: Codable, Hashable {
     var clockString: String { String(format: "%02d:%02d", hour, minute) }
 }
 
+/// What a rule does while a Focus is on. The opposite happens when it ends.
+enum FocusAction: String, Codable, CaseIterable, Identifiable {
+    case openDuringFocus
+    case closeDuringFocus
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .closeDuringFocus: return "Close it"
+        case .openDuringFocus: return "Open it"
+        }
+    }
+
+    /// The action to run when the Focus turns on (true) or off (false).
+    func action(focusOn: Bool) -> RuleAction {
+        switch self {
+        case .closeDuringFocus: return focusOn ? .close : .open
+        case .openDuringFocus: return focusOn ? .open : .close
+        }
+    }
+}
+
 enum CloseMode: String, Codable, CaseIterable, Identifiable {
     case graceful
     case force
@@ -138,6 +161,11 @@ struct Rule: Identifiable, Codable, Hashable {
 
     var enabled: Bool = true
 
+    /// Act whenever a Focus with Curfew's Focus Filter turns on or off, on top of
+    /// (or instead of) the fixed times.
+    var followsFocus: Bool = false
+    var focusAction: FocusAction = .closeDuringFocus
+
     // MARK: - Codable
 
     /// Decoded field by field rather than by the compiler's synthesised version,
@@ -166,6 +194,8 @@ struct Rule: Identifiable, Codable, Hashable {
         removeFromDockOnClose = value(.removeFromDockOnClose, false)
         stopBackgroundServiceOnClose = value(.stopBackgroundServiceOnClose, true)
         enabled = value(.enabled, true)
+        followsFocus = value(.followsFocus, false)
+        focusAction = value(.focusAction, FocusAction.closeDuringFocus)
     }
 
     init() { }
@@ -204,6 +234,7 @@ struct Rule: Identifiable, Codable, Hashable {
     }
 
     var timeSummary: String {
+        if followsFocus && !opensEnabled && !closesEnabled { return "Follows Focus" }
         switch (opensEnabled, closesEnabled) {
         case (true, true):  return "\(openTime.display) – \(closeTime.display)"
         case (true, false): return "Opens \(openTime.display)"
@@ -219,6 +250,8 @@ struct Rule: Identifiable, Codable, Hashable {
 
     var validationProblem: String? {
         if appPath.isEmpty { return "Pick an app first." }
+        // Following a Focus is a schedule in its own right, so fixed times are optional.
+        if followsFocus && !opensEnabled && !closesEnabled { return nil }
         if !opensEnabled && !closesEnabled { return "Turn on an open time, a close time, or both." }
         if weekdays.isEmpty { return "Pick at least one day of the week." }
         return nil
