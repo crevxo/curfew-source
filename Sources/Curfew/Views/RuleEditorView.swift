@@ -29,10 +29,12 @@ struct RuleEditorView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
+                // The set times are the schedule; following a Focus is an optional
+                // extra, so it comes after everything the times depend on.
                 scheduleSection
-                focusSection
                 if draft.closesEnabled || draft.followsFocus { closingSection }
                 calendarsSection
+                focusSection
                 moreSection
             }
             .padding(.horizontal, 28)

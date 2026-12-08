@@ -46,8 +46,12 @@ enum FocusRunner {
     /// close mode and the activity log all behave the same way.
     static func apply(focusOn: Bool) async {
         let rules = loadRules().filter { $0.enabled && $0.followsFocus && !$0.appPath.isEmpty }
-        guard !rules.isEmpty else { return }
         Paths.ensureDirectories()
+        // Logged every time, so the activity log shows whether the filter fires at
+        // all, even when no app follows Focus.
+        log(focusOn ? "on" : "off",
+            "Focus turned \(focusOn ? "on" : "off"); \(rules.count) \(rules.count == 1 ? "app follows" : "apps follow") it")
+        guard !rules.isEmpty else { return }
         try? WrapperScript.install()
         let skipDays = SkipDayStore()
 
@@ -73,6 +77,22 @@ enum FocusRunner {
         await Task.detached(priority: .userInitiated) {
             for arguments in jobs { LaunchdManager.run("/bin/bash", arguments) }
         }.value
+    }
+
+    /// Appends a line in the wrapper script's format: time, rule, action, message.
+    private static func log(_ action: String, _ message: String) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        let line = "\(formatter.string(from: Date()))\tFocus\t\(action)\t\(message)\n"
+        let url = Paths.activityLog
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(Data(line.utf8))
+            try? handle.close()
+        } else {
+            try? Data(line.utf8).write(to: url)
+        }
     }
 
     private static func loadRules() -> [Rule] {
