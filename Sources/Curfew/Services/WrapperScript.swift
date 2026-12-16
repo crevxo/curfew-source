@@ -31,7 +31,7 @@ LOG_FILE="$SUPPORT_DIR/activity.log"
 
 ACTION=""; APP_PATH=""; BUNDLE_ID=""; APP_NAME=""
 SCHEDULED=""; WINDOW="0"; MODE="graceful"; RULE=""; DOCK=""; KEY=""; MANUAL=0
-SERVICE=""; WATCH=""
+SERVICE=""; WATCH=""; RUNNING_BUNDLES=""
 SKIP_NAMES=(); SKIP_FILES=()
 
 while [ $# -gt 0 ]; do
@@ -84,7 +84,7 @@ if [ "$MANUAL" -eq 0 ] && [ -n "$KEY" ]; then
   fi
   COMPLETED=0
   trap '[ "$COMPLETED" -eq 1 ] && touch "$DONE_FILE"; rmdir "$LOCK_DIR" 2>/dev/null' EXIT
-  find "$STATE_DIR" -type f -name '*.done' -mtime +14 -delete 2>/dev/null
+  find "$STATE_DIR" -type f \( -name '*.done' -o -name '*.vpn-tries' \) -mtime +14 -delete 2>/dev/null
 fi
 
 # Process matching. The app's running process shows up with its executable path on
@@ -94,7 +94,34 @@ EXEC_PATTERN="$(printf '%s' "$APP_PATH/Contents/MacOS/" | sed 's/[][\.*^$(){}?+|
 
 # Curfew's own binary, used to send the polite quit under Curfew's identity.
 CURFEW_BIN="/Applications/Curfew.app/Contents/MacOS/Curfew"
-is_running() { /usr/bin/pgrep -f "$EXEC_PATTERN" >/dev/null 2>&1; }
+# The app's own processes: matched by path, and by bundle ID through Launch
+# Services too. Some apps update by moving themselves into a versioned folder
+# somewhere else (Discord runs from Application Support), and then the path the
+# user picked no longer matches the copy that is actually running.
+#
+# `lsappinfo find` is used rather than `lsappinfo info -app`, which answers for
+# some other app when the bundle ID is not running.
+app_pids() {
+  {
+    /usr/bin/pgrep -f "$EXEC_PATTERN" 2>/dev/null
+    if [ -n "$BUNDLE_ID" ]; then
+      for asn in $(/usr/bin/lsappinfo find "bundleid=$BUNDLE_ID" 2>/dev/null \
+                   | sed -n 's/^\(ASN:0x[0-9a-fA-F]*-0x[0-9a-fA-F]*\).*/\1/p'); do
+        /usr/bin/lsappinfo info -only pid "$asn" 2>/dev/null \
+          | sed -n 's/.*pid = \([0-9][0-9]*\).*/\1/p'
+      done
+    fi
+  } | sort -u
+}
+is_running() { [ -n "$(app_pids)" ]; }
+
+# The bundles the running copy was found in, one per line, so the leftover check
+# also covers a copy that moved itself away from the chosen path.
+running_bundles() {
+  for pid in $(app_pids); do
+    /bin/ps -o command= -p "$pid" 2>/dev/null | sed -n 's|^\(.*\.app\)/Contents/MacOS/.*|\1|p'
+  done | sort -u
+}
 
 # Runs a command and gives up on it after N seconds. macOS ships no timeout(1).
 run_bounded() {
@@ -159,6 +186,36 @@ stop_service() {
   esac
 }
 
+# The other half of the same services: turned on after the app is opened, for
+# the VPN the app exists to run.
+start_service() {
+  case "$SERVICE" in
+    mullvad)
+      cli="/usr/local/bin/mullvad"
+      if [ ! -x "$cli" ]; then
+        log "failed — could not connect the VPN, $cli is missing"
+        return 1
+      fi
+      run_bounded 8 "$cli" connect >/dev/null 2>&1
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        case "$(run_bounded 5 "$cli" status 2>/dev/null | head -n 1)" in
+          Connected*) log "connected the VPN"; return 0 ;;
+        esac
+        sleep 1
+      done
+      log "failed — the VPN did not connect"
+      return 1
+      ;;
+    "")
+      return 0
+      ;;
+    *)
+      log "failed — unknown background service '$SERVICE'"
+      return 1
+      ;;
+  esac
+}
+
 # The process a handled service is allowed to leave behind. Mullvad's daemon runs
 # at boot whatever Curfew does and cannot be stopped without an administrator
 # password; what matters is that it has been disconnected, which stop_service has
@@ -177,6 +234,12 @@ check_leftovers() {
   local pattern keep pid command survivors remaining first owner
   pattern="$(printf '%s' "$APP_PATH/" | sed 's/[][\.*^$(){}?+|\/]/\\&/g')"
   keep="$(service_keep_pattern)"
+
+  # The app may have been running from somewhere other than the chosen path.
+  while IFS= read -r bundle; do
+    [ -n "$bundle" ] && [ "$bundle" != "$APP_PATH" ] || continue
+    pattern="$pattern|$(printf '%s' "$bundle/" | sed 's/[][\.*^$(){}?+|\/]/\\&/g')"
+  done <<< "$RUNNING_BUNDLES"
 
   # A service does not have to live inside the app. Anything launchd was found to
   # run on the app's behalf is watched by its own path as well.
@@ -321,14 +384,35 @@ fi
 case "$ACTION" in
 
   open)
-    if [ ! -e "$APP_PATH" ]; then
+    # By path when the app is still where it was picked, otherwise by bundle ID,
+    # which Launch Services resolves wherever the app has moved to.
+    if [ -e "$APP_PATH" ]; then
+      err="$(/usr/bin/open -a "$APP_PATH" 2>&1)"; opened=$?
+    elif [ -n "$BUNDLE_ID" ]; then
+      err="$(/usr/bin/open -b "$BUNDLE_ID" 2>&1)"; opened=$?
+    else
       log "failed — no app at $APP_PATH"
       exit 1
     fi
-    if err="$(/usr/bin/open -a "$APP_PATH" 2>&1)"; then
+    if [ "$opened" -eq 0 ]; then
       log "opened $APP_NAME"
     else
       log "failed to open $APP_NAME — ${err//$'\n'/ }"
+      exit 1
+    fi
+    # Not finished until the VPN is up, so wake recovery retries a failed connect,
+    # but only a few times a day: each retry reopens the app.
+    if ! start_service; then
+      if [ "$MANUAL" -eq 0 ] && [ -n "$KEY" ]; then
+        TRIES_FILE="$STATE_DIR/$(date '+%Y-%m-%d')-$SAFE_KEY.vpn-tries"
+        TRIES=$(( $(cat "$TRIES_FILE" 2>/dev/null || echo 0) + 1 ))
+        echo "$TRIES" > "$TRIES_FILE"
+        if [ "$TRIES" -ge 5 ]; then
+          log "gave up connecting the VPN after $TRIES tries"
+          COMPLETED=1
+          exit 0
+        fi
+      fi
       exit 1
     fi
     ;;
@@ -340,8 +424,9 @@ case "$ACTION" in
     stop_service || CLOSE_INCOMPLETE=1
 
     if is_running; then
+      RUNNING_BUNDLES="$(running_bundles)"
       if [ "$MODE" = "force" ]; then
-        /usr/bin/pkill -9 -f "$EXEC_PATTERN" 2>/dev/null
+        kill -9 $(app_pids) 2>/dev/null
         if is_running; then
           log "failed to force quit $APP_NAME"
           exit 1
@@ -365,7 +450,7 @@ case "$ACTION" in
           fi
         fi
         if [ "$quit_sent" -eq 0 ]; then
-          /usr/bin/pkill -TERM -f "$EXEC_PATTERN" 2>/dev/null
+          kill -TERM $(app_pids) 2>/dev/null
         fi
         quit=0
         for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -375,7 +460,7 @@ case "$ACTION" in
         if [ "$quit" -eq 1 ]; then
           log "quit $APP_NAME"
         else
-          /usr/bin/pkill -9 -f "$EXEC_PATTERN" 2>/dev/null
+          kill -9 $(app_pids) 2>/dev/null
           if is_running; then
             log "failed — $APP_NAME ignored the quit request and could not be forced"
             exit 1

@@ -250,4 +250,76 @@ final class CurfewTests: XCTestCase {
         XCTAssertFalse(sleep.isEnabled)
         XCTAssertEqual(sleep.weekdays, [.sunday])
     }
+
+    func testKeepClosedOnlyActsWhenNeeded() {
+        var rule = Rule()
+        rule.bundleID = "com.example.app"
+        rule.closesEnabled = true
+        let running: (String) -> Bool = { _ in true }
+        let stopped: (String) -> Bool = { _ in false }
+
+        XCTAssertTrue(CatchUpRunner.shouldKeepClosed(rule, skipToday: false, isRunning: running))
+        XCTAssertFalse(CatchUpRunner.shouldKeepClosed(rule, skipToday: false, isRunning: stopped))
+        XCTAssertFalse(CatchUpRunner.shouldKeepClosed(rule, skipToday: true, isRunning: running))
+
+        rule.keepClosed = false
+        XCTAssertFalse(CatchUpRunner.shouldKeepClosed(rule, skipToday: false, isRunning: running))
+
+        rule.keepClosed = true
+        rule.bundleID = ""
+        XCTAssertFalse(CatchUpRunner.shouldKeepClosed(rule, skipToday: false, isRunning: running))
+    }
+
+    func testOldRulesDecodeWithReliabilityDefaults() throws {
+        let json = #"{"appName":"Discord","appPath":"/Applications/Discord.app","bundleID":"com.hnc.Discord"}"#
+        let rule = try JSONDecoder().decode(Rule.self, from: Data(json.utf8))
+        XCTAssertTrue(rule.keepClosed)
+        XCTAssertTrue(rule.startBackgroundServiceOnOpen)
+    }
+
+    func testOpenPassesVPNServiceOnlyForKnownServices() {
+        var mullvad = Rule()
+        mullvad.bundleID = "net.mullvad.vpn"
+        mullvad.appPath = "/Applications/Mullvad VPN.app"
+        let args = LaunchdManager.wrapperArguments(for: mullvad, action: .open, skipCalendars: [])
+        XCTAssertEqual(args.firstIndex(of: "--service").map { args[$0 + 1] }, "mullvad")
+
+        mullvad.startBackgroundServiceOnOpen = false
+        XCTAssertFalse(LaunchdManager.wrapperArguments(for: mullvad, action: .open, skipCalendars: []).contains("--service"))
+
+        var discord = Rule()
+        discord.bundleID = "com.hnc.Discord"
+        XCTAssertFalse(LaunchdManager.wrapperArguments(for: discord, action: .open, skipCalendars: []).contains("--service"))
+    }
+
+    func testEveningCurfewCarriesOvernightOnly() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "America/New_York")!
+        func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+            cal.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour, minute: minute))!
+        }
+        var roblox = Rule()
+        roblox.opensEnabled = false
+        roblox.closesEnabled = true
+        roblox.closeTime = TimeOfDay(hour: 19, minute: 30)
+        roblox.weekdays = Weekday.workWeek
+
+        // Tue Dec 15 night into Wed Dec 16.
+        XCTAssertTrue(CatchUpRunner.carriesOvernight(roblox, now: at(16, 0, 30), calendars: [], calendar: cal))
+        XCTAssertFalse(CatchUpRunner.carriesOvernight(roblox, now: at(16, 6, 0), calendars: [], calendar: cal))
+        // Sunday night follows Saturday, which is not a schedule day.
+        XCTAssertFalse(CatchUpRunner.carriesOvernight(roblox, now: at(14, 1, 0), calendars: [], calendar: cal))
+
+        // A morning close does not carry over.
+        var discord = roblox
+        discord.closeTime = TimeOfDay(hour: 7, minute: 30)
+        XCTAssertFalse(CatchUpRunner.carriesOvernight(discord, now: at(16, 0, 30), calendars: [], calendar: cal))
+
+        // An app that opens after its close the same day is not carried over.
+        var evening = roblox
+        evening.closeTime = TimeOfDay(hour: 13, minute: 0)
+        evening.opensEnabled = true
+        evening.openTime = TimeOfDay(hour: 18, minute: 0)
+        XCTAssertFalse(CatchUpRunner.carriesOvernight(evening, now: at(16, 0, 30), calendars: [], calendar: cal))
+    }
 }

@@ -13,6 +13,8 @@ struct BackgroundService {
     let key: String
     let toggleLabel: String
     let explanation: String
+    /// Set when the wrapper can also turn the service on after opening the app.
+    var startLabel: String? = nil
 
     private static let byBundleID: [String: BackgroundService] = [
         "net.mullvad.vpn": BackgroundService(
@@ -23,7 +25,8 @@ struct BackgroundService {
                 in the background, and once the window is gone there is no menu bar \
                 icon left to show it. This disconnects it too, the same as pressing \
                 Disconnect before quitting.
-                """
+                """,
+            startLabel: "Also connect the VPN"
         )
     ]
 

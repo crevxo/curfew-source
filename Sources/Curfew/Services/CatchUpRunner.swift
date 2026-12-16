@@ -1,7 +1,9 @@
 import Foundation
+import AppKit
 
-/// Reconciles overdue actions and exits. launchd starts this briefly every five
-/// minutes; it is not a resident helper or background application.
+/// Reconciles overdue actions, closes apps reopened after their close time, and
+/// exits. launchd starts this briefly every minute; it is not a resident helper
+/// or background application.
 enum CatchUpRunner {
     static func run(now: Date = Date()) {
         guard let data = try? Data(contentsOf: Paths.rulesFile),
@@ -37,6 +39,11 @@ enum CatchUpRunner {
             // running with nothing on screen to show it.
             recoverMissedClose(for: rule, now: now, activity: activity)
 
+            // An evening curfew still holds after midnight, until early morning.
+            if carriesOvernight(rule, now: now, calendars: selected) {
+                keepClosedIfRunning(rule)
+            }
+
             guard rule.weekdays.contains(weekday) else { continue }
 
             // Reconcile only the latest action that should have happened. If the
@@ -47,7 +54,87 @@ enum CatchUpRunner {
                                    LaunchdManager.wrapperArguments(for: rule,
                                                                    action: action,
                                                                    skipCalendars: skipFiles))
+
+            let skipToday = selected.contains { $0.contains(now) }
+            if action == .close, !skipToday {
+                keepClosedIfRunning(rule)
+            }
         }
+    }
+
+    /// An evening close (noon or later) keeps holding after midnight until this
+    /// minute of the next morning.
+    static let overnightEndMinutes = 6 * 60
+
+    /// Whether it is early morning after a scheduled evening close that was the
+    /// last action of its day. Today's own actions take over from 6:00 AM, and
+    /// earlier if one of them is already due.
+    static func carriesOvernight(_ rule: Rule,
+                                 now: Date,
+                                 calendars: [SkipCalendar],
+                                 calendar: Calendar = .current) -> Bool {
+        let parts = calendar.dateComponents([.hour, .minute, .weekday], from: now)
+        let nowMinutes = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        guard nowMinutes < overnightEndMinutes,
+              rule.closesEnabled,
+              rule.closeTime.hour >= 12,
+              latestDueAction(for: rule, nowMinutes: 24 * 60) == .close,
+              let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+              let raw = calendar.dateComponents([.weekday], from: yesterday).weekday,
+              let yesterdayWeekday = Weekday(rawValue: raw),
+              rule.weekdays.contains(yesterdayWeekday),
+              !calendars.contains(where: { $0.contains(yesterday) }) else { return false }
+        if let weekday = parts.weekday.flatMap(Weekday.init(rawValue:)),
+           rule.weekdays.contains(weekday),
+           latestDueAction(for: rule, nowMinutes: nowMinutes) != nil { return false }
+        return true
+    }
+
+    private static func keepClosedIfRunning(_ rule: Rule, now: Date = Date()) {
+        guard shouldKeepClosed(rule, skipToday: false, isRunning: isRunning) else { return }
+        let failures = Paths.runStateDirectory.appendingPathComponent(
+            "\(dayFormatter.string(from: now))-\(LaunchdManager.label(for: rule, action: .close)).keep-failures")
+        let count = (try? String(contentsOf: failures, encoding: .utf8))
+            .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+        // A close that keeps failing is not retried, and logged, all day long.
+        guard count < maxKeepClosedFailures else { return }
+        if !keepClosed(rule) {
+            try? String(count + 1).write(to: failures, atomically: true, encoding: .utf8)
+        }
+    }
+
+    static let maxKeepClosedFailures = 3
+
+    /// Whether a rule whose close is the latest action due today needs closing
+    /// again: it asks for it, it is running, and today is not one of its days off.
+    static func shouldKeepClosed(_ rule: Rule,
+                                 skipToday: Bool,
+                                 isRunning: (String) -> Bool) -> Bool {
+        rule.keepClosed && rule.closesEnabled && !rule.bundleID.isEmpty
+            && !skipToday && isRunning(rule.bundleID)
+    }
+
+    /// Asked through Launch Services by bundle ID, which still finds an app that
+    /// has moved itself out of the folder it was picked from.
+    static func isRunning(_ bundleID: String) -> Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+    }
+
+    /// Runs the close again outside the once-a-day bookkeeping, with no lateness
+    /// limit, and labelled so the log shows why it ran.
+    @discardableResult
+    private static func keepClosed(_ rule: Rule) -> Bool {
+        var arguments = LaunchdManager.wrapperArguments(for: rule,
+                                                        action: .close,
+                                                        skipCalendars: [],
+                                                        manual: true)
+        if let index = arguments.firstIndex(of: "--window"), index + 1 < arguments.count {
+            arguments[index + 1] = "0"
+        }
+        if let index = arguments.firstIndex(of: "--rule"), index + 1 < arguments.count {
+            arguments[index + 1] = "\(rule.displayName) (reopened)"
+        }
+        return LaunchdManager.run("/bin/bash", arguments).succeeded
     }
 
     private static let dayFormatter: DateFormatter = {
@@ -57,8 +144,9 @@ enum CatchUpRunner {
         return f
     }()
 
-    /// A failing recovery is retried a few times, not every five minutes for days.
-    static let maxRecoveryAttempts = 3
+    /// A failing recovery is retried for about a quarter of an hour (one attempt a
+    /// minute), not all day.
+    static let maxRecoveryAttempts = 15
 
     /// Runs the most recent earlier close that was never completed, so a close
     /// missed while the Mac slept or was shut is made good at the next opportunity

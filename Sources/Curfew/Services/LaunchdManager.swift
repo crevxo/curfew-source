@@ -59,6 +59,10 @@ enum LaunchdManager {
             "--key", label(for: rule, action: action)
         ]
         if manual { arguments.append("--manual") }
+        if action == .open, rule.startBackgroundServiceOnOpen,
+           let service = rule.backgroundService, service.startLabel != nil {
+            arguments.append(contentsOf: ["--service", service.key])
+        }
         if action == .close {
             arguments.append(contentsOf: ["--mode", rule.closeMode.rawValue])
             if rule.removeFromDockOnClose { arguments.append(contentsOf: ["--dock", "remove"]) }
@@ -118,7 +122,9 @@ enum LaunchdManager {
         let dict: [String: Any] = [
             "Label": catchUpLabel,
             "ProgramArguments": [executable, "--catch-up"],
-            "StartInterval": 300,
+            // Every minute: this is also what closes an app reopened after its
+            // close time, so the gap has to stay short.
+            "StartInterval": 60,
             "RunAtLoad": true,
             "ProcessType": "Background",
             "StandardErrorPath": Paths.supportDirectory.appendingPathComponent("launchd.err.log").path

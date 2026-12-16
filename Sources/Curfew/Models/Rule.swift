@@ -154,6 +154,15 @@ struct Rule: Identifiable, Codable, Hashable {
     /// that it should not have to be found and switched on first.
     var stopBackgroundServiceOnClose: Bool = true
 
+    /// Turn that background half on when the app is opened, for the apps whose
+    /// service can be started (Mullvad's VPN). Defaults on: opening a VPN app on a
+    /// schedule is done to be connected.
+    var startBackgroundServiceOnOpen: Bool = true
+
+    /// After the close time, close the app again whenever it is found running,
+    /// until its next open. Checked each minute by wake recovery.
+    var keepClosed: Bool = true
+
     /// The background service this rule's app runs, if Curfew knows of one.
     var backgroundService: BackgroundService? {
         BackgroundService.forBundleID(bundleID)
@@ -193,6 +202,8 @@ struct Rule: Identifiable, Codable, Hashable {
         skipCalendarIDs = try? container.decodeIfPresent(Set<UUID>.self, forKey: .skipCalendarIDs)
         removeFromDockOnClose = value(.removeFromDockOnClose, false)
         stopBackgroundServiceOnClose = value(.stopBackgroundServiceOnClose, true)
+        startBackgroundServiceOnOpen = value(.startBackgroundServiceOnOpen, true)
+        keepClosed = value(.keepClosed, true)
         enabled = value(.enabled, true)
         followsFocus = value(.followsFocus, false)
         focusAction = value(.focusAction, FocusAction.closeDuringFocus)

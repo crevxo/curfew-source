@@ -145,6 +145,10 @@ struct RuleEditorView: View {
                         icon: "sunrise.fill",
                         isOn: $draft.opensEnabled,
                         time: $draft.openTime)
+                if draft.opensEnabled, let label = draft.backgroundService?.startLabel {
+                    Toggle(label, isOn: $draft.startBackgroundServiceOnOpen)
+                        .padding(.leading, 32)
+                }
                 timeRow(title: "Close at",
                         icon: "moon.fill",
                         isOn: $draft.closesEnabled,
@@ -176,6 +180,16 @@ struct RuleEditorView: View {
                 .toggleStyle(.switch)
                 .labelsHidden()
         }
+    }
+
+    /// When keep-closed stops for the day, matching CatchUpRunner: at the open
+    /// time if it comes later the same day, else 6:00 AM after an evening close,
+    /// else midnight.
+    private var keepClosedEnd: String {
+        let open = draft.openTime.hour * 60 + draft.openTime.minute
+        let close = draft.closeTime.hour * 60 + draft.closeTime.minute
+        if draft.opensEnabled && open > close { return draft.openTime.display }
+        return draft.closeTime.hour >= 12 ? "6:00 AM" : "midnight"
     }
 
     // MARK: - Focus
@@ -263,6 +277,15 @@ struct RuleEditorView: View {
                 if draft.closeMode == .graceful { automationRow }
 
                 Divider()
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Close it again if it's reopened", isOn: $draft.keepClosed)
+                    if draft.keepClosed {
+                        Text("Checked every minute from \(draft.closeTime.display) until \(keepClosedEnd).")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
 
                 Toggle("Remove from Dock", isOn: $draft.removeFromDockOnClose)
                     .help("Opening the app again puts it back by itself.")
