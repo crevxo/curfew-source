@@ -182,14 +182,27 @@ struct RuleEditorView: View {
         }
     }
 
-    /// When keep-closed stops for the day, matching CatchUpRunner: at the open
-    /// time if it comes later the same day, else 6:00 AM after an evening close,
-    /// else midnight.
+    /// When keep-closed stops, for the cases with no picker, matching
+    /// CatchUpRunner: the open time if it comes later the same day, else 6:00 AM
+    /// the next morning after an evening close.
     private var keepClosedEnd: String {
         let open = draft.openTime.hour * 60 + draft.openTime.minute
         let close = draft.closeTime.hour * 60 + draft.closeTime.minute
-        if draft.opensEnabled && open > close { return draft.openTime.display }
-        return draft.closeTime.hour >= 12 ? "6:00 AM" : "midnight"
+        if draft.opensEnabled && open > close { return "\(draft.openTime.display), when it opens" }
+        return "6:00 AM the next morning"
+    }
+
+    private var keepClosedEndIsBeforeClose: Bool {
+        guard draft.needsKeepClosedEnd else { return false }
+        let end = draft.keepClosedEnd
+        return end.hour * 60 + end.minute <= draft.closeTime.hour * 60 + draft.closeTime.minute
+    }
+
+    private var keepClosedCaption: String {
+        if keepClosedEndIsBeforeClose {
+            return "Pick a time after \(draft.closeTime.display)."
+        }
+        return "If \(appLabel) is opened after \(draft.closeTime.display), it's quit again."
     }
 
     // MARK: - Focus
@@ -278,12 +291,32 @@ struct RuleEditorView: View {
 
                 Divider()
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Toggle("Close it again if it's reopened", isOn: $draft.keepClosed)
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("Keep it closed", isOn: $draft.keepClosed)
+                        .help("If \(appLabel) is opened again, Curfew quits it within a minute.")
                     if draft.keepClosed {
-                        Text("Checked every minute from \(draft.closeTime.display) until \(keepClosedEnd).")
+                        HStack {
+                            Text("Until")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if draft.needsKeepClosedEnd {
+                                DatePicker("Until", selection: Binding(
+                                    get: { draft.keepClosedEnd.asDate() },
+                                    set: { draft.keepClosedUntil = TimeOfDay.from($0) }
+                                ), displayedComponents: .hourAndMinute)
+                                .labelsHidden()
+                                .datePickerStyle(.stepperField)
+                                .frame(width: 110)
+                            } else {
+                                Text(keepClosedEnd)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.leading, 16)
+                        Text(keepClosedCaption)
                             .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(keepClosedEndIsBeforeClose ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                            .padding(.leading, 16)
                     }
                 }
 

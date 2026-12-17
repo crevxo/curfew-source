@@ -322,4 +322,28 @@ final class CurfewTests: XCTestCase {
         evening.openTime = TimeOfDay(hour: 18, minute: 0)
         XCTAssertFalse(CatchUpRunner.carriesOvernight(evening, now: at(16, 0, 30), calendars: [], calendar: cal))
     }
+
+    func testMorningCloseWithoutOpenStopsHolding() {
+        var rule = Rule()
+        rule.opensEnabled = false
+        rule.closeTime = TimeOfDay(hour: 7, minute: 30)
+        XCTAssertTrue(rule.needsKeepClosedEnd)
+        XCTAssertTrue(CatchUpRunner.withinKeepClosed(rule, nowMinutes: 8 * 60))
+        XCTAssertTrue(CatchUpRunner.withinKeepClosed(rule, nowMinutes: 15 * 60 + 29))
+        XCTAssertFalse(CatchUpRunner.withinKeepClosed(rule, nowMinutes: 15 * 60 + 30))
+        XCTAssertFalse(CatchUpRunner.withinKeepClosed(rule, nowMinutes: 20 * 60 + 46))
+
+        rule.keepClosedUntil = TimeOfDay(hour: 12, minute: 0)
+        XCTAssertFalse(CatchUpRunner.withinKeepClosed(rule, nowMinutes: 12 * 60))
+
+        rule.opensEnabled = true
+        rule.openTime = TimeOfDay(hour: 15, minute: 0)
+        XCTAssertFalse(rule.needsKeepClosedEnd)
+
+        var evening = Rule()
+        evening.opensEnabled = false
+        evening.closeTime = TimeOfDay(hour: 21, minute: 0)
+        XCTAssertFalse(evening.needsKeepClosedEnd)
+        XCTAssertTrue(CatchUpRunner.withinKeepClosed(evening, nowMinutes: 23 * 60))
+    }
 }

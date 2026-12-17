@@ -163,6 +163,23 @@ struct Rule: Identifiable, Codable, Hashable {
     /// until its next open. Checked each minute by wake recovery.
     var keepClosed: Bool = true
 
+    /// When keep-closed stops after a morning close with no open later that day.
+    /// `nil` means eight hours after the close.
+    var keepClosedUntil: TimeOfDay? = nil
+
+    /// A close before noon with no open after it would otherwise hold until
+    /// midnight, so it gets its own end time. An evening close holds until 6:00
+    /// AM, and an open later the same day ends the hold by itself.
+    var needsKeepClosedEnd: Bool {
+        let open = openTime.hour * 60 + openTime.minute
+        let close = closeTime.hour * 60 + closeTime.minute
+        return closeTime.hour < 12 && !(opensEnabled && open > close)
+    }
+
+    var keepClosedEnd: TimeOfDay {
+        keepClosedUntil ?? TimeOfDay(hour: min(closeTime.hour + 8, 23), minute: closeTime.minute)
+    }
+
     /// The background service this rule's app runs, if Curfew knows of one.
     var backgroundService: BackgroundService? {
         BackgroundService.forBundleID(bundleID)
@@ -204,6 +221,7 @@ struct Rule: Identifiable, Codable, Hashable {
         stopBackgroundServiceOnClose = value(.stopBackgroundServiceOnClose, true)
         startBackgroundServiceOnOpen = value(.startBackgroundServiceOnOpen, true)
         keepClosed = value(.keepClosed, true)
+        keepClosedUntil = try? container.decodeIfPresent(TimeOfDay.self, forKey: .keepClosedUntil)
         enabled = value(.enabled, true)
         followsFocus = value(.followsFocus, false)
         focusAction = value(.focusAction, FocusAction.closeDuringFocus)

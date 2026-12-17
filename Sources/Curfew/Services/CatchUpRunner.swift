@@ -56,10 +56,17 @@ enum CatchUpRunner {
                                                                    skipCalendars: skipFiles))
 
             let skipToday = selected.contains { $0.contains(now) }
-            if action == .close, !skipToday {
+            if action == .close, !skipToday, withinKeepClosed(rule, nowMinutes: nowMinutes) {
                 keepClosedIfRunning(rule)
             }
         }
+    }
+
+    /// Whether a morning close with no later open is still inside its hold.
+    static func withinKeepClosed(_ rule: Rule, nowMinutes: Int) -> Bool {
+        guard rule.needsKeepClosedEnd else { return true }
+        let end = rule.keepClosedEnd
+        return nowMinutes < end.hour * 60 + end.minute
     }
 
     /// An evening close (noon or later) keeps holding after midnight until this
